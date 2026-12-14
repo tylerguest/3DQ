@@ -92,6 +92,7 @@ public:
             expect (hitAt (l.power.getCentre()).kind == Kind::mute, "on / off " + name);
             expect (hitAt (l.solo.getCentre()).kind == Kind::solo, "solo " + name);
             expect (hitAt (l.gear.getCentre()).kind == Kind::dynamicsMenu, "gear " + name);
+            expect (hitAt (l.graph.getCentre()).kind == Kind::graph, "graph " + name);
             expect (hitAt (l.previous.getCentre()).kind == Kind::previous, "previous " + name);
             expect (hitAt (l.number.getCentre()).kind == Kind::bandList, "the number opens the band list " + name);
             expect (hitAt (l.next.getCentre()).kind == Kind::next, "next " + name);
@@ -271,7 +272,7 @@ public:
             const auto l = BandPanelLayout::make (w, h, 1.0f, PanelPopup::none);
             const auto name = sizeName (w, h);
             const float body = l.panel.getY() + 36.0f;
-            const std::array controls { l.power, l.solo, l.gear, l.previous, l.number, l.next, l.remove, l.close, l.typePill, l.stereoPill };
+            const std::array controls { l.power, l.solo, l.gear, l.graph, l.previous, l.number, l.next, l.remove, l.close, l.typePill, l.stereoPill };
 
             for (size_t i = 0; i < controls.size(); ++i)
             {
@@ -284,7 +285,7 @@ public:
             constexpr float sideKnob = 22.0f, gainWell = 51.0f; // the housing round it
             expectLessThan (l.typePill.getRight(), l.freqCentre.x - sideKnob, "the type pill is clear of Freq " + name);
             expectGreaterThan (l.stereoPill.getX(), l.qCentre.x + sideKnob, "stereo is clear of Q " + name);
-            expectLessThan (l.gear.getRight(), l.freqCentre.x - sideKnob, "the left tools are clear of Freq " + name);
+            expectLessThan (l.graph.getRight(), l.freqCentre.x - sideKnob, "the left tools are clear of Freq " + name);
             expectGreaterThan (l.previous.getX(), l.qCentre.x + sideKnob, "the right ones of Q " + name);
             for (const auto centre : { l.freqCentre, l.qCentre })
                 expectGreaterThan (centre.getDistanceFrom (l.gainCentre) - sideKnob - gainWell, 6.0f, "Freq and Q don't touch Gain's housing " + name);
@@ -394,6 +395,16 @@ public:
                         expectGreaterOrEqual (l.bandItems[(size_t) i].getY(), l.bandItems[(size_t) i - 1].getBottom() - 1.0e-3f, name);
                 }
             }
+
+        beginTest ("With the curve strip hidden, the sphere gets its room back over the panel");
+        for (const auto [w, h] : windowSizes)
+        {
+            const SurfaceExtent extent { 1.0f, -1.0f };
+            const auto withStrip = fitViewAbovePanel (w, h, 1.0f, 0.0f, extent, true);
+            const auto without = fitViewAbovePanel (w, h, 1.0f, 0.0f, extent, false);
+            expectGreaterOrEqual (without.zoomScale, withStrip.zoomScale, sizeName (w, h));
+            expectGreaterOrEqual (without.panDeltaY, withStrip.panDeltaY, "and sits lower " + sizeName (w, h));
+        }
 
         beginTest ("Bands by frequency: low to high, whatever order they were added in");
         {

@@ -97,10 +97,14 @@ int frequencyColourOf (float y)
     return (int) std::lround ((std::asin (std::clamp (y, -1.0f, 1.0f)) / pi + 0.5f) * (numFrequencyColours - 1));
 }
 
+// The foot of the audio's scale, in dBFS per band (the analyser is calibrated:
+// a full-scale sine reads 0 dB).
+constexpr float levelFloorDb = -70.0f;
+
 float powerToLevel (float power)
 {
     const float db = 10.0f * std::log10 (power + 1.0e-20f);
-    return std::clamp ((db + 80.0f) / 60.0f, 0.0f, 1.0f);
+    return std::clamp ((db - levelFloorDb) / 60.0f, 0.0f, 1.0f);
 }
 
 // Spectrum smoothing (s): quick enough to follow drums, slow enough to average
@@ -109,23 +113,43 @@ constexpr float spectrumAttack = 0.035f;
 constexpr float spectrumRelease = 0.24f;
 constexpr float hazeAttack = 0.25f, hazeRelease = 0.9f; // seconds
 
-// The glow is blurred across frequency (a Gaussian, two bands wide) so single
-// harmonics don't show as rings; the spikes only lightly, to keep their detail.
-constexpr int wideBlurRadius = 4;
-constexpr float wideBlurSigma = 2.0f;
-constexpr std::array<float, 3> sharpBlurTaps { 0.25f, 0.5f, 0.25f };
+// Spectra are blurred across frequency (a Gaussian, a fifth of an octave) so
+// single harmonics don't show as rings. The analyser's bands are a 24th of an
+// octave.
+constexpr int blurRadius = 10;
+constexpr float blurSigma = 4.8f;
 
-// The spikes: the audio standing up off the surface.
-constexpr float spikeAttack = 0.012f, spikeRelease = 0.15f; // seconds
-// Each band holds a tenth of an octave, so its level already climbs 3 dB an
+// The wave ball: while audio plays, the surface is the sound. A point's radius
+// is the level at its frequency and stereo position, quick enough to breathe
+// with the drums.
+constexpr float ballAttack = 0.02f, ballRelease = 0.18f; // seconds
+// Each band holds a fixed fraction of an octave, so its level already climbs 3 dB an
 // octave on pink noise against a per-bin analyser; this much more makes the
 // 4.5 dB an octave a 2D EQ's analyser uses, so a typical mix stands level.
-constexpr float spikeTiltDbPerOctave = 1.5f;
-constexpr float spikeFloor = 0.3f, spikeWidth = 0.55f;   // in level units: -62 dB starts a spike, -29 dB is full height
-constexpr float spikeTravel = 0.3f;                      // full height, in sphere radii
-constexpr int spikeStalkDots = 10;                       // dots up a full-height spike, under its tip: close enough to join up
-constexpr float spikeShown = 0.03f;                      // shorter than this, no spike
-constexpr float spikeAlpha = 0.9f;
+constexpr float ballTiltDbPerOctave = 1.5f;
+constexpr float ballFloor = 0.3f, ballWidth = 0.55f; // in level units: -52 dBFS is the floor, -19 dBFS full size
+// Radius at the floor and at full level. Silence sits on a smooth inner
+// sphere, so where there's no sound (the back, Side, of a mono signal) the
+// ball is round rather than torn.
+constexpr float ballInner = 0.62f, ballTravel = 0.55f;
+// Around the stereo field a band stands at least this fraction of its full
+// height out, even where it has no sound at all (the Side of a mono signal).
+constexpr float ballBack = 0.3f;
+// While the ball shows, the dots lose most of their frequency colour, so
+// orange and red only ever read as the EQ's boosts and cuts.
+constexpr float ballPale = 0.72f;
+constexpr RGB ballPaleColour { 226, 222, 212 };
+// Where the EQ has moved the surface off the dry sound's by more than this
+// (sphere radii, about 1.5 dB), the change shows: a faint skin at the dry
+// level, and the gap filled, orange where a boost added level, red where a
+// cut took it away.
+constexpr float ballChangeShown = 0.015f;
+constexpr float ballFillSpacing = 0.022f; // between fill dots, in sphere radii
+
+float ballRadius (float shape)
+{
+    return ballInner + ballTravel * shape;
+}
 
 constexpr float springOmega = 2.0f * pi * 4.5f;
 constexpr float springDamping = 0.42f;
@@ -134,7 +158,7 @@ constexpr float springStep = 1.0f / 120.0f;
 
 // Audio, on a fixed scale in level units (60 dB = 1).
 constexpr float levelRangeDb = 60.0f;
-constexpr float loudFloor = 0.2f, loudWidth = 0.6f;  // -68 dB to -32 dB per band
+constexpr float loudFloor = 0.2f, loudWidth = 0.6f;  // -58 to -22 dBFS per band
 constexpr float quietAlpha = 0.4f, loudAlpha = 1.5f, quietSize = 0.75f, loudSize = 1.75f;
 
 // How much of a dot's colour the EQ gets: full at this many dB of change, on
@@ -166,18 +190,20 @@ SphereField::SphereField()
     {
         held->attack = spectrumAttack;
         held->release = spectrumRelease;
-        held->wideBlur = true;
         held->tilt.fill (1.0f);
     }
 
-    spikes.attack = spikeAttack;
-    spikes.release = spikeRelease;
-    spikes.wideBlur = false;
-    for (int b = 0; b < numSpectrumBands; ++b)
+    for (auto* held : { &wet, &dry })
     {
-        // Octaves from 1 kHz to the band's centre (the bands run 20 Hz to 20 kHz).
-        const float octaves = std::log2 (20.0f * std::pow (1000.0f, ((float) b + 0.5f) / numSpectrumBands) / 1000.0f);
-        spikes.tilt[(size_t) b] = std::pow (10.0f, spikeTiltDbPerOctave * octaves / 10.0f);
+        held->attack = ballAttack;
+        held->release = ballRelease;
+        held->shaped = true;
+        for (int b = 0; b < numSpectrumBands; ++b)
+        {
+            // Octaves from 1 kHz to the band's centre (the bands run 20 Hz to 20 kHz).
+            const float octaves = std::log2 (20.0f * std::pow (1000.0f, ((float) b + 0.5f) / numSpectrumBands) / 1000.0f);
+            held->tilt[(size_t) b] = std::pow (10.0f, ballTiltDbPerOctave * octaves / 10.0f);
+        }
     }
 
     buildParticles();
@@ -287,17 +313,25 @@ void SphereField::buildStyles()
     for (int f = 0; f < numFrequencyColours; ++f)
     {
         const auto base = colourForFrequency ((float) f / (numFrequencyColours - 1));
+        const auto pale = mixRGB (base, ballPaleColour, ballPale);
         particleStyles.push_back (makeStyle (base, 0.0f));
+        ballStyles.push_back (makeStyle (pale, 0.0f));
 
         for (const auto target : { boostColour, cutColour })
             for (int i = 1; i <= tintSteps; ++i)
+            {
                 particleStyles.push_back (makeStyle (mixRGB (base, target, (float) i / tintSteps), 0.0f));
+                ballStyles.push_back (makeStyle (mixRGB (pale, target, (float) i / tintSteps), 0.0f));
+            }
     }
 
     midStyle = makeStyle ({ 255, 252, 244 }, 1.0f);
     // Cool and pale, so the ghost never reads as the track's own spectrum, or as boost or cut.
     ghostStyle = makeStyle ({ 160, 182, 255 }, 0.0f);
     maskStyle = makeStyle ({ 236, 242, 255 }, 0.0f);
+    dryStyle = makeStyle ({ 232, 230, 222 }, 0.0f);
+    raisedStyle = makeStyle (boostColour, 0.0f);
+    loweredStyle = makeStyle (cutColour, 0.0f);
 
     auto rampColour = [] (const std::array<RGB, 3>& ramp, float t)
     {
@@ -339,35 +373,26 @@ float SphereField::holdSpectrum (const StereoSpectrum::Result& spectrum, float d
         peak = std::max ({ peak, heldLL[b], heldRR[b] });
     }
 
-    static const auto wideTaps = []
+    static const auto taps = []
     {
-        std::array<float, 2 * wideBlurRadius + 1> taps {};
+        std::array<float, 2 * blurRadius + 1> t {};
         float total = 0;
-        for (int j = -wideBlurRadius; j <= wideBlurRadius; ++j)
-            total += taps[(size_t) (j + wideBlurRadius)] = std::exp (-0.5f * (float) (j * j) / (wideBlurSigma * wideBlurSigma));
-        for (auto& t : taps)
-            t /= total;
-        return taps;
+        for (int j = -blurRadius; j <= blurRadius; ++j)
+            total += t[(size_t) (j + blurRadius)] = std::exp (-0.5f * (float) (j * j) / (blurSigma * blurSigma));
+        for (auto& v : t)
+            v /= total;
+        return t;
     }();
 
-    auto blur = [&held] (const auto& src, auto& dst)
+    auto blur = [] (const auto& src, auto& dst)
     {
-        auto apply = [&] (const auto& taps)
+        for (int b = 0; b < numSpectrumBands; ++b)
         {
-            const int radius = (int) taps.size() / 2;
-            for (int b = 0; b < numSpectrumBands; ++b)
-            {
-                float sum = 0;
-                for (int j = -radius; j <= radius; ++j)
-                    sum += taps[(size_t) (j + radius)] * src[(size_t) std::clamp (b + j, 0, numSpectrumBands - 1)];
-                dst[(size_t) b] = sum;
-            }
-        };
-
-        if (held.wideBlur)
-            apply (wideTaps);
-        else
-            apply (sharpBlurTaps);
+            float sum = 0;
+            for (int j = -blurRadius; j <= blurRadius; ++j)
+                sum += taps[(size_t) (j + blurRadius)] * src[(size_t) std::clamp (b + j, 0, numSpectrumBands - 1)];
+            dst[(size_t) b] = sum;
+        }
     };
 
     blur (heldLL, held.smoothLL);
@@ -402,17 +427,37 @@ void SphereField::updateSpectrum (const StereoSpectrum::Result& spectrum, float 
 
 void SphereField::updateLevelTable (HeldSpectrum& held) const
 {
+    std::array<float, lonCells> power;
+
     for (size_t b = 0; b < (size_t) numSpectrumBands; ++b)
+    {
+        float loudest = 0;
+
         for (size_t c = 0; c < (size_t) lonCells; ++c)
-            held.levels[b * lonCells + c] = powerToLevel (held.tilt[b] * std::max (0.0f, cellLL[c] * held.smoothLL[b] + cellRR[c] * held.smoothRR[b]
-                                                                                       + cellLR[c] * held.smoothLR[b]));
+        {
+            power[c] = held.tilt[b] * std::max (0.0f, cellLL[c] * held.smoothLL[b] + cellRR[c] * held.smoothRR[b] + cellLR[c] * held.smoothLR[b]);
+            held.levels[b * lonCells + c] = powerToLevel (power[c]);
+            loudest = std::max (loudest, power[c]);
+        }
+
+        if (held.shaped)
+        {
+            const float height = std::clamp ((powerToLevel (loudest) - ballFloor) / ballWidth, 0.0f, 1.0f);
+
+            for (size_t c = 0; c < (size_t) lonCells; ++c)
+            {
+                const float around = loudest > 0 ? std::sqrt (power[c] / loudest) : 1.0f;
+                held.shape[b * lonCells + c] = height * (ballBack + (1.0f - ballBack) * around);
+            }
+        }
+    }
 }
 
 // Particle's level in a band, interpolated around in longitude. Longitude -pi
 // and +pi are both the back (Side), so the grid wraps.
-float SphereField::levelInBand (const HeldSpectrum& held, int particle, int band) const
+float SphereField::levelInBand (const HeldSpectrum& held, int particle, int band, bool shape) const
 {
-    const auto& levelTable = held.levels;
+    const auto& levelTable = shape ? held.shape : held.levels;
     const auto row = (size_t) std::clamp (band, 0, numSpectrumBands - 1) * lonCells;
     const float x = lonPos[(size_t) particle];
     const int whole = (int) x;
@@ -421,13 +466,13 @@ float SphereField::levelInBand (const HeldSpectrum& held, int particle, int band
     return levelTable[row + c0] + (levelTable[row + c1] - levelTable[row + c0]) * (x - (float) whole);
 }
 
-float SphereField::audioLevelAt (const HeldSpectrum& held, int particle) const
+float SphereField::audioLevelAt (const HeldSpectrum& held, int particle, bool shape) const
 {
     const float sp = specPos[(size_t) particle];
     const int b = (int) sp;
     const float t = sp - (float) b;
-    const float p0 = levelInBand (held, particle, b - 1), p1 = levelInBand (held, particle, b);
-    const float p2 = levelInBand (held, particle, b + 1), p3 = levelInBand (held, particle, b + 2);
+    const float p0 = levelInBand (held, particle, b - 1, shape), p1 = levelInBand (held, particle, b, shape);
+    const float p2 = levelInBand (held, particle, b + 1, shape), p3 = levelInBand (held, particle, b + 2, shape);
     const float v = p1 + 0.5f * t * (p2 - p0 + t * (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3 + t * (3.0f * (p1 - p2) + p3 - p0)));
     return std::clamp (v, 0.0f, 1.0f);
 }
@@ -482,19 +527,22 @@ float SphereField::bellAt (const Band& b, float dot) const
 }
 
 void SphereField::update (const BandSet& bands, const Camera& camera, const StereoSpectrum::Result& spectrum,
-                          const StereoSpectrum::Result* sidechainSpectrum, double timeSeconds, float dt, SpriteList& out)
+                          const StereoSpectrum::Result& input, const StereoSpectrum::Result* sidechainSpectrum,
+                          double timeSeconds, float dt, SpriteList& out)
 {
     // The ring phases only need the time within a long cycle; keeping it small
     // keeps float precision for a session that runs for days.
     const float time = (float) std::fmod (timeSeconds, 3600.0);
 
     updateSpectrum (spectrum, dt);
-    holdSpectrum (spectrum, dt, spikes);
+    holdSpectrum (spectrum, dt, wet);
+    holdSpectrum (input, dt, dry);
     const bool reactive = audioMix > 0.001f;
     if (reactive)
     {
         updateLevelTable (output);
-        updateLevelTable (spikes);
+        updateLevelTable (wet);
+        updateLevelTable (dry);
     }
 
     // The sidechain's ghost: with none connected it lets go as silence would.
@@ -667,17 +715,23 @@ void SphereField::update (const BandSet& bands, const Camera& camera, const Ster
         const float heardLevel = reactive ? audioLevelAt (output, i) : 0.0f;
         const float loud = std::clamp ((heardLevel - loudFloor) / loudWidth, 0.0f, 1.0f);
 
-        // Boost or cut here in dB: the inverse of the shape curve. The analysis
-        // hears the EQ's output, so its change is taken back out to find what
-        // came in; a deep cut on a loud sound still counts.
-        float tint = 0;
+        // The wave ball: the output's level here, and the input's, as radii.
+        // What the EQ did is the difference between them, so a band only
+        // shows where it is changing real signal.
+        float wetLevel = 0, dryLevel = 0, wetShape = 0, dryShape = 0, tint = 0;
 
-        if (reactive && disp != 0)
+        if (reactive)
         {
-            const float db = maxGainDb * std::pow (std::min (1.0f, std::abs (disp) / (disp > 0 ? maxBoostDisplacement : maxCutDisplacement)), 1.0f / 0.7f);
-            const float incoming = std::clamp ((heardLevel + (disp > 0 ? -db : db) / levelRangeDb - tintFloor) / tintWidth, 0.0f, 1.0f);
-            tint = audioMix * incoming * incoming * (3.0f - 2.0f * incoming) * std::pow (std::min (1.0f, db / tintFullDb), 0.6f);
+            wetLevel = audioLevelAt (wet, i);
+            dryLevel = audioLevelAt (dry, i);
+            wetShape = audioLevelAt (wet, i, true);
+            dryShape = audioLevelAt (dry, i, true);
+            const float db = (wetLevel - dryLevel) * levelRangeDb;
+            const float incoming = std::clamp ((std::max (wetLevel, dryLevel) - tintFloor) / tintWidth, 0.0f, 1.0f);
+            tint = audioMix * incoming * incoming * (3.0f - 2.0f * incoming) * std::pow (std::min (1.0f, std::abs (db) / tintFullDb), 0.6f);
         }
+
+        const bool raised = wetLevel >= dryLevel;
 
         // An extra comes in at the rim, already in place.
         if (springOffset[n] == springUnset)
@@ -707,7 +761,10 @@ void SphereField::update (const BandSet& bands, const Camera& camera, const Ster
             springVelocity[n] = velocity;
         }
 
-        const float surface = surfaceRadius (pShell[n] + offset);
+        // With no audio the surface is the EQ's shape; as audio comes in it
+        // becomes the ball.
+        const float shaped = surfaceRadius (pShell[n] + offset);
+        const float surface = reactive ? shaped + (ballRadius (wetShape) * pShell[n] - shaped) * audioMix : shaped;
 
         // The floor stops a spring overshoot flipping a point through the centre.
         const float r = std::max (0.05f, surface);
@@ -724,7 +781,7 @@ void SphereField::update (const BandSet& bands, const Camera& camera, const Ster
         const float audioSize = 1.0f + audioMix * (quietSize + (loudSize - quietSize) * loud - 1.0f);
         const float size = sizeBase * pSize[n] * persp * audioSize * (0.75f + 0.25f * depth);
         const int step = (int) std::lround (tint * tintSteps);
-        const int style = pColour[n] * numTints + (step == 0 ? 0 : (disp > 0 ? step : step + tintSteps));
+        const int style = pColour[n] * numTints + (step == 0 ? 0 : (raised ? step : step + tintSteps));
 
         float extraFade = 1;
 
@@ -733,38 +790,37 @@ void SphereField::update (const BandSet& bands, const Camera& camera, const Ster
                       * std::min (1.0f, towardsViewer (n) / extraEdgeFade);
 
         // A heavily cut dot has lost its audio but still needs to show its colour.
-        out.add (particleStyles[(size_t) style], sx, sy, size,
+        out.add ((audioMix > 0.5f ? ballStyles : particleStyles)[(size_t) style], sx, sy, size,
                  extraFade * particleAlpha * facing * lit * twinkle * std::max (audioGain, 0.35f + 0.6f * tint));
 
         if (pMid[n] > 0)
             out.add (midStyle, sx, sy, size * 1.1f, facing * pMid[n] * 0.5f);
 
-        // The spike: the audio coming out here, in an unbroken stalk of dots
-        // standing on the EQ's surface. The level is the plugin's output, so a
-        // boost makes the spikes over it taller and a cut makes them shorter,
-        // and they always stand clear of the surface rather than under it.
+        // What the EQ did here: a faint skin where the dry sound was, and the
+        // gap to the surface filled in orange (a boost added it) or red (a cut
+        // took it away).
         if (reactive && i < surfacePoints)
         {
-            const float height = audioMix * std::clamp ((audioLevelAt (spikes, i) - spikeFloor) / spikeWidth, 0.0f, 1.0f);
+            const float dryRadius = r + (ballRadius (dryShape) - ballRadius (wetShape)) * audioMix;
+            const float gap = r - dryRadius;
 
-            if (height > spikeShown)
+            if (std::abs (gap) > ballChangeShown && tint > 0.05f)
             {
-                const int dots = 1 + (int) std::ceil (height * spikeStalkDots);
-                const float alphaBase = extraFade * particleAlpha * spikeAlpha * twinkle * facing * lit;
-                // A stalk pointing at the viewer would only pile its dots up on
-                // the surface, so those fade: the spikes read in profile, round
-                // the sphere's edge, like the graph they are.
+                // Fill pointing at the viewer would only pile up as a starburst,
+                // so it fades there: the gap reads in profile, round the edge.
                 const float toViewer = towardsViewer (n);
-                const float stalk = 1.0f - 0.85f * toViewer * toViewer;
+                const float alphaBase = particleAlpha * twinkle * facing * lit * tint * (1.0f - 0.85f * toViewer * toViewer);
+                const int dots = (int) std::ceil (std::abs (gap) / ballFillSpacing);
 
-                for (int d = 1; d <= dots; ++d)
+                for (int d = 1; d < dots; ++d)
                 {
-                    const float along = (float) d / (float) dots;
-                    const bool tip = d == dots;
-                    const auto sv = project (dx, dy, dz, r + height * spikeTravel * along);
-                    out.add (particleStyles[(size_t) style], sv.sx, sv.sy, sizeBase * pSize[n] * sv.persp * (tip ? 0.85f : 0.55f) * (0.75f + 0.25f * depth),
-                             alphaBase * (tip ? 0.9f : stalk * (0.3f + 0.4f * along)));
+                    const auto fv = project (dx, dy, dz, dryRadius + gap * (float) d / (float) dots);
+                    out.add (raised ? raisedStyle : loweredStyle, fv.sx, fv.sy, sizeBase * pSize[n] * fv.persp * 0.5f * (0.75f + 0.25f * depth),
+                             alphaBase * (raised ? 0.5f : 0.3f));
                 }
+
+                const auto sv = project (dx, dy, dz, dryRadius);
+                out.add (dryStyle, sv.sx, sv.sy, sizeBase * pSize[n] * sv.persp * 0.55f * (0.75f + 0.25f * depth), alphaBase * 0.4f);
             }
         }
 

@@ -23,8 +23,6 @@ constexpr float valueClickTravel = 3.0f; // a press on a value that moves furthe
 constexpr double clickMaxSeconds = 0.35;
 constexpr float rotateSpeed = 0.008f;     // radians per pixel
 constexpr float gainDbPerPixel = 0.1f;
-constexpr float autoRotate = 0.0035f;     // radians per 1/60 s
-constexpr double autoResumeDelay = 1.5;   // seconds
 constexpr float minZoom = 0.25f, maxZoom = 2.5f;
 constexpr float helpButtonRadius = 9.0f;
 constexpr float helpButtonInset = 24.0f;  // from the window's right edge to the button's centre; it sits mid-bar
@@ -61,6 +59,20 @@ inline juce::String trimText (float db)
 }
 
 inline double nowSeconds()    { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
+
+constexpr double pacedFrameRate = 60.0; // frames per second when vsync is off (Wayland)
+
+// Whether this is a Wayland desktop session, where hosts and the standalone run
+// through XWayland.
+inline bool isWaylandSession()
+{
+   #if JUCE_LINUX
+    return juce::SystemStats::getEnvironmentVariable ("WAYLAND_DISPLAY", {}).isNotEmpty()
+        || juce::SystemStats::getEnvironmentVariable ("XDG_SESSION_TYPE", {}) == "wayland";
+   #else
+    return false;
+   #endif
+}
 
 inline const juce::String dot = juce::String::charToString ((juce::juce_wchar) 0xb7);
 

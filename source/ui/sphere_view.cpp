@@ -9,7 +9,8 @@
 
 #include "sphere_view_detail.h"
 
-// Stock juce_opengl deadlocks on Linux when a second plugin instance opens; see patches/.
+// Stock juce_opengl deadlocks on Linux when a second plugin instance opens, and smears
+// black while the window grows; see patches/.
 #if JUCE_LINUX && ! defined (THREEDQ_PATCHED_JUCE_OPENGL)
  #error "Building against unpatched juce_opengl: use the copy in this repository's modules folder"
 #endif
@@ -159,13 +160,16 @@ Camera SphereView::makeCameraLocked (float width, float height, float scale) con
 {
     const float fitZoom = 1.0f + (state.panelFit.zoomScale - 1.0f) * state.panelAmount;
     const float fitPanY = state.panelFit.panDeltaY * state.panelAmount;
-    const float restPanY = state.restCentre * std::min (width, height) * sphereRadiusFraction * state.zoom * fitZoom * (1.0f - state.panelAmount);
+    // With the panel away, the sphere sits in the middle of the room above the curve strip.
+    const float stripLift = (curveStripHeight + curveStripGap) / 2.0f * uiScale (width / scale, height / scale) * scale * state.graphAmount;
+    const float restPanY = (state.restCentre * std::min (width, height) * sphereRadiusFraction * state.zoom * fitZoom - stripLift) * (1.0f - state.panelAmount);
     return Camera::make (width, height, state.yaw, state.pitch, state.zoom * fitZoom, state.panX * scale, (state.panY + fitPanY) * scale + restPanY);
 }
 
 void SphereView::updatePanelFitLocked()
 {
     state.panelFit = panelFitLocked (state.panY);
+    state.fitGoal.reset();
 }
 
 float SphereView::restCentreLocked() const
@@ -176,7 +180,8 @@ float SphereView::restCentreLocked() const
 
 PanelViewFit SphereView::panelFitLocked (float panY) const
 {
-    return fitViewAbovePanel (componentWidth.load(), componentHeight.load(), state.zoom, panY, surfaceExtent (state.bands, cameraLocked()));
+    return fitViewAbovePanel (componentWidth.load(), componentHeight.load(), state.zoom, panY, surfaceExtent (state.bands, cameraLocked()),
+                              state.graphShown);
 }
 
 Vec3 SphereView::bandScreenPos (const Band& b, const BandDirections& dirs, const Camera& camera) const
@@ -330,12 +335,24 @@ PresetBarLayout SphereView::presetLayoutLocked() const
     return PresetBarLayout::make ((float) getWidth(), (float) getHeight(), state.presetInfo->presets.size(), state.presetMenuScroll);
 }
 
+CurveStrip SphereView::curveStripLocked (bool evenHidden) const
+{
+    const float width = componentWidth.load(), height = componentHeight.load();
+    const auto layout = BandPanelLayout::make (width, height, state.panelAmount, PanelPopup::none, state.bands.count);
+    auto strip = CurveStrip::make (width, height, layout.panel.getY() * layout.scale); // the layout is in UI points
+    if (! state.graphShown && ! evenHidden)
+        strip.area = strip.plot = {};
+    return strip;
+}
+
 void SphereView::updateCursorLocked()
 {
     using Kind = PanelTarget::Kind;
 
     if (knobDrag.has_value() || trimDragY.has_value())
         setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    else if (stripDrag >= 0 || state.stripHover >= 0)
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
     else if (positionDrag || state.panelHover.kind == Kind::positionSlider)
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
     else if (state.presetHover.kind == PresetTarget::Kind::menuBackground)
@@ -361,7 +378,17 @@ void SphereView::updateCursorLocked()
 //==============================================================================
 void SphereView::newOpenGLContextCreated()
 {
+    // Under Wayland (hosts run through XWayland), waiting for vsync means waiting
+    // for the compositor's frame callback, which it holds back while the window
+    // is being resized or is covered. XWayland then lets a frame through only
+    // once a second: the view freezes mid-resize and the window smears. There
+    // the frames are paced here instead.
+    pacedFrames = isWaylandSession();
+    // juce_opengl on Linux assumes the interval starts at 0 and skips setting
+    // 0, but EGL starts at 1: set 1 first, so that 0 is really applied.
     context.setSwapInterval (1);
+    if (pacedFrames)
+        context.setSwapInterval (0);
     renderer.create();
     lastFrameTime = nowSeconds();
 }
@@ -373,6 +400,10 @@ void SphereView::openGLContextClosing()
 
 void SphereView::renderOpenGL()
 {
+    if (pacedFrames)
+        if (const double wait = lastFrameTime + 1.0 / pacedFrameRate - nowSeconds(); wait > 0)
+            std::this_thread::sleep_for (std::chrono::duration<double> (wait));
+
     const double frameStart = nowSeconds();
     const float dt = (float) std::clamp (frameStart - lastFrameTime, 0.001, 0.1);
     lastFrameTime = frameStart;
@@ -380,8 +411,14 @@ void SphereView::renderOpenGL()
 
     dpr = (float) context.getRenderingScale();
     publishedScale = dpr;
-    const int width = juce::roundToInt (componentWidth.load() * dpr);
-    const int height = juce::roundToInt (componentHeight.load() * dpr);
+
+    // Draw at the size JUCE has set the viewport to: it moves that and the
+    // native window together. While the window is being resized, the
+    // component's own size runs a little ahead of it, and a frame drawn at that
+    // size lands shifted or cropped in the window.
+    GLint viewport[4] {};
+    glGetIntegerv (GL_VIEWPORT, viewport);
+    const int width = viewport[2], height = viewport[3];
 
     if (width <= 0 || height <= 0)
         return;
@@ -395,7 +432,8 @@ void SphereView::renderOpenGL()
     std::optional<ValueEdit> valueEdit;
     bool helpHovered, panelOpen;
     int trimHot;
-    float panelAmount;
+    float panelAmount, graphAmount;
+    bool graphShown;
     PanelTarget panelHover;
     float selectedLevelDb = -120.0f;
     PanelPopup panelPopup;
@@ -405,6 +443,9 @@ void SphereView::renderOpenGL()
     std::optional<juce::Colour> trackColour;
     bool presetMenuOpen;
     PresetBarLayout presetLayout;
+    float facingLon = 0;
+    int stripHot;
+    CurveStrip strip;
 
     {
         const std::lock_guard lock (stateLock);
@@ -447,14 +488,7 @@ void SphereView::renderOpenGL()
             if (! meterInUse[id])
                 peakMovement[id] = shownMovement[id] = 0.0f;
 
-        // Inertia after a drag, then a slow auto-rotation that keeps going
-        // until the user clicks. After a click it resumes once the pointer has
-        // left the window for a moment. It stops quickly and eases back in slowly.
-        const bool holding = state.rotating || state.dragged >= 0;
-        if (state.clicked && ! state.pointerInside && ! holding && frameStart - state.lastInteraction > autoResumeDelay)
-            state.clicked = false;
-        const float autoTarget = state.clicked ? 0.0f : 1.0f;
-        autoBlend += (autoTarget - autoBlend) * (1.0f - std::exp (-dt / (autoTarget > autoBlend ? 1.2f : 0.12f)));
+        // Inertia after a drag; otherwise the sphere stays where it was left.
 
         if (! state.rotating)
         {
@@ -463,7 +497,6 @@ void SphereView::renderOpenGL()
             const float friction = state.hovered >= 0 ? 0.8f : 0.94f; // dies faster over a node so it can be grabbed
             state.yawVelocity *= std::pow (friction, frameScale);
             state.pitchVelocity *= std::pow (friction, frameScale);
-            state.yaw += autoRotate * autoBlend * frameScale;
         }
 
         state.pitch = std::clamp (state.pitch, -1.4f, 1.4f);
@@ -543,6 +576,26 @@ void SphereView::renderOpenGL()
             state.panelAmount = panelGoal;
 
         panelAmount = state.panelAmount;
+
+        // The strip fades in or out, and the sphere eases to its new room.
+        const float graphGoal = state.graphShown ? 1.0f : 0.0f;
+        state.graphAmount += (graphGoal - state.graphAmount) * (1.0f - std::exp (-dt / 0.08f));
+        if (std::abs (graphGoal - state.graphAmount) < 0.002f)
+            state.graphAmount = graphGoal;
+        if (state.fitGoal.has_value() && ! state.recentring)
+        {
+            const float keep = std::exp (-dt / 0.08f);
+            auto& fit = state.panelFit;
+            fit.zoomScale = state.fitGoal->zoomScale + (fit.zoomScale - state.fitGoal->zoomScale) * keep;
+            fit.panDeltaY = state.fitGoal->panDeltaY + (fit.panDeltaY - state.fitGoal->panDeltaY) * keep;
+            if (std::abs (fit.panDeltaY - state.fitGoal->panDeltaY) < 0.5f && std::abs (fit.zoomScale - state.fitGoal->zoomScale) < 0.001f)
+            {
+                fit = *state.fitGoal;
+                state.fitGoal.reset();
+            }
+        }
+        graphAmount = state.graphAmount;
+        graphShown = state.graphShown;
         presetHover = state.presetHover;
         presetInfo = state.presetInfo;
         trackName = state.trackName;
@@ -550,10 +603,16 @@ void SphereView::renderOpenGL()
         presetMenuOpen = state.presetMenuOpen;
         presetLayout = PresetBarLayout::make (componentWidth.load(), componentHeight.load(), presetInfo->presets.size(), state.presetMenuScroll);
         camera = makeCameraLocked ((float) width, (float) height, dpr);
+
+        facingLon = facingLongitude (state.yaw);
+        stripHot = stripDrag >= 0 ? stripDrag : state.stripHover;
+        strip = curveStripLocked (true);
     }
 
+    stripSpectrum.update (live.spectrum, facingLon, dt);
+
     sprites.clear();
-    field.update (bands, camera, live.spectrum, live.hasSidechain ? &live.sidechain : nullptr, frameStart, dt, sprites);
+    field.update (bands, camera, live.spectrum, live.input, live.hasSidechain ? &live.sidechain : nullptr, frameStart, dt, sprites);
 
     glViewport (0, 0, width, height);
     glClearColor (17.0f / 255.0f, 17.0f / 255.0f, 16.0f / 255.0f, 1.0f);
@@ -584,11 +643,18 @@ void SphereView::renderOpenGL()
         auto overlay = juce::createOpenGLGraphicsContext (context, width, height);
         juce::Graphics g (*overlay);
         drawOverlay (g, bands, camera, hovered, dragged, selected, dt);
+
         drawTitle (g, camera, soloed);
         drawBottomBar (g, camera, trimHot, trackName, trackColour, valueEdit);
+        if (graphAmount > 0.01f)
+        {
+            g.beginTransparencyLayer (graphAmount);
+            drawCurveStrip (g, strip, dpr, bands, facingLon, stripSpectrum, stripHot, selected);
+            g.endTransparencyLayer();
+        }
         drawBandPanel (g, BandPanelLayout::make (camera.width / dpr, camera.height / dpr, panelAmount, panelPopup, bands.count), dpr, panelAmount,
                        bands, selected, soloed >= 0 && soloed == selected, panelHover, activeKnob, live.hasSidechain, selectedLevelDb,
-                       valueEdit.has_value() && valueEdit->knob >= 0 ? &*valueEdit : nullptr);
+                       valueEdit.has_value() && valueEdit->knob >= 0 ? &*valueEdit : nullptr, graphShown);
         drawLevelMeter (g, camera, dt);
         drawHelp (g, camera, helpHovered, dt);
         presetMenuAmount += ((presetMenuOpen ? 1.0f : 0.0f) - presetMenuAmount) * (1.0f - std::exp (-dt / 0.06f));

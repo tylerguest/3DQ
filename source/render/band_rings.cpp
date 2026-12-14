@@ -209,7 +209,8 @@ void SphereField::addBeltRings (const Band& b, const BandSet& bands, const BandD
 void SphereField::addVortex (const Band& b, const BandSet& bands, const BandDirections& dirs, const Camera& camera,
                              float time, float dt, SpriteList& out)
 {
-    const float goal = b.muted ? 0.0f : 1.0f;
+    // The rings show the EQ's shape, so they give way to the wave ball while audio plays.
+    const float goal = b.muted ? 0.0f : 1.0f - audioMix;
     auto& slot = vortexAmount[(size_t) b.id];
     const float previous = slot < 0 ? goal : slot;
     const float amount = previous + (goal - previous) * (1.0f - std::exp (-dt / 0.12f));

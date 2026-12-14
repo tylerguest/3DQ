@@ -35,6 +35,10 @@ constexpr float presetBarBottom = 40.0f;
 // button sits in the corner beside it), in UI points. The band panel floats above it.
 constexpr float bottomBarHeight = 22.0f;
 
+// The flat curve along the bottom (see sphere_tools.h), in UI points: its
+// height, and the gap kept above and below it.
+constexpr float curveStripHeight = 64.0f, curveStripGap = 8.0f;
+
 // How much the panel and the on-screen buttons grow with the window. It follows
 // the window's smaller side, but more slowly than the window, so they don't
 // dominate a large one. Width and height are in component pixels.

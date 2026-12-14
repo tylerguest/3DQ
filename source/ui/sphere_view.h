@@ -21,6 +21,9 @@
       right-click a node      mute
       Shift+right-click node  stereo / mono (both channels, or its one stereo position)
       click a value           type a new one (Return sets it, Escape doesn't)
+      curve strip (bottom)    shown by the panel's graph button: the flat curve
+                              for the side facing you; drag a band
+                              for frequency and gain, double-click to add or remove
 
     Hovering the ? button in the bottom-right corner lists these. While there
     are bands, a panel of controls for the selected one floats above the bottom
@@ -33,8 +36,8 @@
     enough to read or change it.
 
     Source files: sphere_view.cpp (set-up, state, render loop),
-    sphere_view_input.cpp (mouse and wheel) and sphere_view_overlay.cpp (nodes,
-    labels, title, help).
+    sphere_view_input.cpp (mouse and wheel), sphere_view_overlay.cpp (nodes,
+    labels, title, help) and sphere_tools.cpp (the curve strip).
 
   ==============================================================================
 */
@@ -46,6 +49,7 @@
 #include "../render/sprite_renderer.h"
 #include "band_panel.h"
 #include "preset_bar.h"
+#include "sphere_tools.h"
 
 namespace threedq
 {
@@ -57,7 +61,8 @@ public:
     // What the view shows from the audio side; filled in on the render thread.
     struct LiveAudio
     {
-        StereoSpectrum::Result spectrum;
+        StereoSpectrum::Result spectrum;  // the output, after the EQ
+        StereoSpectrum::Result input;     // before the EQ, after the input gain
         StereoSpectrum::Result sidechain; // valid when hasSidechain
         bool hasSidechain = false;
         std::array<float, maxBands> gainDb {}, levelDb {};
@@ -170,7 +175,13 @@ private:
         bool sidechainConnected = false; // the host is feeding the sidechain input
         std::optional<ValueEdit> valueEdit; // a value being typed in
         double lastInteraction = 0;
-        bool clicked = false; // a click anywhere stops the auto-rotation until the pointer has gone
+        // The sphere's helpers under the pointer (see sphere_tools.h).
+        int stripHover = -1;
+        // The curve strip shows when the panel's graph button turns it on;
+        // graphAmount follows, 0..1, as it fades and the sphere makes room.
+        bool graphShown = false;
+        float graphAmount = 0;
+        std::optional<PanelViewFit> fitGoal; // the panel's fit easing to this after the strip came or went
     };
 
     void newOpenGLContextCreated() override;
@@ -192,6 +203,10 @@ private:
     void selectNeighbourLocked (int direction);
     PanelTarget panelTargetLocked (juce::Point<float> position) const;
     PresetBarLayout presetLayoutLocked() const;
+    // The curve strip's layout; its area is empty while it's hidden, unless evenHidden.
+    CurveStrip curveStripLocked (bool evenHidden = false) const;
+    // Updates which helper the pointer is over; true when it's over one.
+    bool toolsHoverLocked (juce::Point<float> position);
     bool overHelpButton (juce::Point<float> position) const;
     int trimFieldAt (juce::Point<float> position) const; // -1 when over neither
     // The gain field the pointer works on: none while the preset menu is open,
@@ -216,6 +231,10 @@ private:
     bool presetMouseDown (const juce::MouseEvent&);
     bool presetPointerMoved (const juce::MouseEvent&);
     bool presetWheel (const juce::MouseEvent&, float delta);
+
+    // Each returns true when the curve strip took the event.
+    bool toolsMouseDown (const juce::MouseEvent&);
+    bool toolsDoubleClick (const juce::MouseEvent&);
 
     // Each returns true when the panel took the event.
     bool panelMouseDown (const juce::MouseEvent&);
@@ -245,10 +264,11 @@ private:
 
     // Render thread only.
     double lastFrameTime = 0;
-    float autoBlend = 0;
+    bool pacedFrames = false; // vsync is off and renderOpenGL keeps to pacedFrameRate (see newOpenGLContextCreated)
     std::optional<SurfaceExtent> shownExtent; // eased, as the surface's springs ease
     float helpAmount = 0, presetMenuAmount = 0;
     std::array<float, maxBands> nodeEmphasis {};
+    CurveStripSpectrum stripSpectrum;
     // The GR meter, per band slot: the held peak of the dynamic movement, when
     // it was caught, and what's shown (eased toward the peak).
     std::array<float, maxBands> peakMovement {}, shownMovement {};
@@ -273,6 +293,7 @@ private:
     std::optional<GainDrag> gainDrag;
     std::optional<juce::Point<float>> panPosition; // last pointer position while panning
     std::optional<KnobDrag> knobDrag;
+    int stripDrag = -1; // the band being dragged on the curve strip
     bool positionDrag = false; // dragging along the stereo menu's position slider
     std::optional<float> trimDragY; // last pointer y while dragging a gain field
     int trimDragWhich = 0;

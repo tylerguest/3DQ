@@ -127,4 +127,26 @@ inline SurfaceExtent surfaceExtent (const BandSet& bands, const Camera& camera, 
     return extent;
 }
 
+// Where a double-click adds a band: the point on the sphere under the pixel,
+// or, anywhere else over the shape the EQ has drawn (which can bulge well past
+// the sphere) or just around it, the nearest point on the sphere's edge.
+// Returns false out in the background.
+inline bool pickNearSurface (const Camera& camera, const BandSet& bands, float px, float py, Vec3& out)
+{
+    if (camera.pickSphere (px, py, false, 1.0f, out))
+        return true;
+
+    constexpr float margin = 0.2f; // sphere radii: the wave ball reaches about this far out, and a click needn't be exact
+    const auto extent = surfaceExtent (bands, camera);
+    const float u = (px - camera.centreX()) / camera.radiusPx();
+    const float v = -(py - camera.centreY()) / camera.radiusPx();
+    const float across = u / (std::max (1.0f, extent.halfWidth) + margin);
+    const float up = v / ((v > 0 ? std::max (1.0f, extent.top) : std::max (1.0f, -extent.bottom)) + margin);
+
+    if (across * across + up * up > 1.0f)
+        return false;
+
+    return camera.pickSphere (px, py, true, 1.0f, out);
+}
+
 } // namespace threedq

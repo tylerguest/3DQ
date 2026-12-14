@@ -4,7 +4,8 @@
     The band control panel, floating above the bottom bar whenever there is a
     band. One piece, with Gain on a raised round housing whose top quarter
     stands above the panel's top edge, Freq and Q either side, and in the corners:
-      top left      the band's on / off, solo, and the gear for its dynamics
+      top left      the band's on / off, solo, the gear for its dynamics, and
+                    the graph button, which shows or hides the curve strip
       top right     its number (click it for every band) with < >, remove, close
       bottom left   the filter type, a menu
       bottom right  stereo or a position round the sphere, a menu
@@ -49,7 +50,7 @@ enum StereoChoice { stereoBoth, stereoMid, stereoSide, stereoLeft, stereoRight, 
 struct PanelTarget
 {
     enum class Kind { none, background, previous, next, bandList, bandItem, typeMenu, type, stereoMenu, stereoItem, positionSlider,
-                      dynamicsMenu, sidechain, solo, mute, remove, close, knob };
+                      dynamicsMenu, sidechain, solo, mute, graph, remove, close, knob };
 
     Kind kind = Kind::none;
     int index = 0;        // which type, StereoChoice, PanelKnob, or band in the list (in frequency order)
@@ -64,7 +65,7 @@ struct PanelTarget
 
 struct BandPanelLayout
 {
-    juce::Rectangle<float> panel, power, solo, gear, previous, number, next, remove, close, typePill, stereoPill;
+    juce::Rectangle<float> panel, power, solo, gear, graph, previous, number, next, remove, close, typePill, stereoPill;
     juce::Point<float> freqCentre, gainCentre, qCentre;
 
     // The open menu, if any: its area and what's in it. A menu on a shoulder
@@ -116,7 +117,8 @@ struct PanelViewFit
     float zoomScale = 1, panDeltaY = 0;
 };
 
-PanelViewFit fitViewAbovePanel (float width, float height, float zoom, float panY, SurfaceExtent extent);
+// strip: whether the curve strip is showing over the panel, taking room.
+PanelViewFit fitViewAbovePanel (float width, float height, float zoom, float panY, SurfaceExtent extent, bool strip = true);
 
 // The bands from low to high, as the list and < > step through them.
 int bandsByFrequency (const BandSet&, std::array<const Band*, maxBands>& order);
@@ -148,8 +150,9 @@ bool knobIsStepped (const Band&, int knob);
 // selected: the band shown, an id in bands, or -1.
 // sidechainConnected: whether the host is feeding the sidechain input.
 // levelDb: what the band's detector hears now, shown against its threshold.
+// graphShown: whether the curve strip is showing (its button lights up).
 void drawBandPanel (juce::Graphics&, const BandPanelLayout&, float dpr, float openAmount,
                     const BandSet& bands, int selected, bool soloed, PanelTarget hover, int activeKnob, bool sidechainConnected,
-                    float levelDb, const ValueEdit* edit = nullptr);
+                    float levelDb, const ValueEdit* edit = nullptr, bool graphShown = false);
 
 } // namespace threedq

@@ -325,6 +325,27 @@ public:
             set.remove (99);
             expectEquals (set.count, maxBands - 1, "removing a missing id does nothing");
         }
+
+        beginTest ("A stereo band's node sits on the Mid line; a mono band's wherever it is put");
+        {
+            const Vec3 d { 0.6f, 0.5f, -0.62f }; // up, round towards the back right
+            Band stereo;
+            stereo.stereo = true;
+            setLatLon (stereo, d);
+            expectWithinAbsoluteError (stereo.lat, std::asin (0.5f), 1.0e-5f, "it follows the latitude");
+            expectEquals (stereo.lon, 0.0f);
+
+            Band mono;
+            setLatLon (mono, d);
+            expectWithinAbsoluteError (mono.lon, std::atan2 (0.6f, -0.62f), 1.0e-5f);
+
+            // A band switched to stereo shows on the Mid line, keeping its longitude for switching back.
+            mono.stereo = true;
+            const auto shown = bandDirection (mono);
+            expectWithinAbsoluteError (shown.x, 0.0f, 1.0e-6f);
+            expectGreaterThan (shown.z, 0.0f, "the front");
+            expectWithinAbsoluteError (mono.lon, std::atan2 (0.6f, -0.62f), 1.0e-5f);
+        }
     }
 };
 

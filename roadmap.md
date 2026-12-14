@@ -28,7 +28,7 @@ Done; see below.
 ## Phase 5: Shipping
 
 - [ ] Decide which platforms and formats ship, and how the plugin is sold or distributed
-- [ ] Mac and Windows exporters. Find out whether `patches/juce_9.0.5_linux_opengl_multi_instance.patch` is needed there
+- [ ] Mac and Windows exporters. Find out whether the `patches/juce_9.0.5_linux_opengl_*.patch` changes are needed there
 - [ ] AU for Logic; CLAP optional
 - [ ] CI: build all platforms, run the tests and pluginval on every push
 - [ ] Release: version numbers, Mac signing and notarisation, installers

@@ -122,6 +122,39 @@ public:
             boosted.add (b);
             expectGreaterThan (surfaceExtent (boosted, camera).top, extent.top + 0.2f, "a boost at the top reaches higher");
         }
+
+        beginTest ("A double-click adds anywhere over the shape or just around it");
+        {
+            const auto camera = Camera::make (800, 600, 0.0f, 0.0f, 1, 0, 0);
+            const float r = camera.radiusPx(), cx = camera.centreX(), cy = camera.centreY();
+            Vec3 hit;
+
+            // On the sphere: the same point as a plain pick.
+            Vec3 plain;
+            expect (camera.pickSphere (cx + 0.3f * r, cy, false, 1.0f, plain));
+            expect (pickNearSurface (camera, {}, cx + 0.3f * r, cy, hit));
+            expectLessThan (distance (hit, plain), 1.0e-5f);
+
+            // Just off the flat sphere's edge, where the wave ball reaches: its edge.
+            expect (pickNearSurface (camera, {}, cx + 1.1f * r, cy, hit));
+            expectWithinAbsoluteError (length (hit), 1.0f, 1.0e-5f);
+            expectGreaterThan (camera.toView (hit).x, 0.9f, "the right-hand edge");
+
+            // Well out in the background: nothing.
+            expect (! pickNearSurface (camera, {}, cx + 1.6f * r, cy, hit));
+
+            // Over a big boost at the top, which bulges past the sphere: a hit near the top.
+            BandSet boosted;
+            Band b;
+            b.lat = halfPi * 0.9f;
+            b.gainDb = 24.0f;
+            boosted.add (b);
+            const float top = surfaceExtent (boosted, camera).top;
+            const float y = cy - (1.0f + (top - 1.0f) * 0.8f) * r;
+            expect (! pickNearSurface (camera, {}, cx, y, hit) || top < 1.25f, "past a flat sphere's reach");
+            expect (pickNearSurface (camera, boosted, cx, y, hit));
+            expectGreaterThan (hit.y, 0.9f, "at the top");
+        }
     }
 };
 

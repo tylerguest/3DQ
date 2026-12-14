@@ -257,10 +257,11 @@ BandPanelLayout BandPanelLayout::make (float windowWidth, float windowHeight, fl
 
     l.panel = { left, top, panelWidth, panelHeight };
 
-    // Top left: on / off, solo, the dynamics.
+    // Top left: on / off, solo, the dynamics, the graph.
     l.power = { x, top + toolY, toolSize, toolSize };
     l.solo = l.power.translated (toolSize + toolGap, 0.0f);
     l.gear = l.solo.translated (toolSize + toolGap, 0.0f);
+    l.graph = l.gear.translated (toolSize + toolGap, 0.0f);
 
     // Top right: < number >, remove, close.
     l.close = { right - toolSize, top + toolY, toolSize, toolSize };
@@ -396,6 +397,7 @@ PanelTarget BandPanelLayout::hit (juce::Point<float> position, bool open, const 
         if (power.contains (p))       return { Kind::mute };
         if (solo.contains (p))        return { Kind::solo };
         if (gear.contains (p) && ! band->isCut()) return { Kind::dynamicsMenu };
+        if (graph.contains (p))       return { Kind::graph };
         if (previous.contains (p))    return { Kind::previous };
         if (number.contains (p))      return { Kind::bandList };
         if (next.contains (p))        return { Kind::next };
@@ -471,12 +473,12 @@ void drawValueEntry (juce::Graphics& g, juce::Rectangle<float> area, const juce:
         g.fillRect (juce::Rectangle<float> (x + width + 1.0f * unit, area.getY() + 2.0f * unit, 1.0f * unit, area.getHeight() - 4.0f * unit));
 }
 
-PanelViewFit fitViewAbovePanel (float width, float height, float zoom, float panY, SurfaceExtent extent)
+PanelViewFit fitViewAbovePanel (float width, float height, float zoom, float panY, SurfaceExtent extent, bool strip)
 {
-    // The space between the preset bar and the panel.
+    // The space between the preset bar and the panel, or the curve strip over it.
     const float scale = uiScale (width, height);
     const float roomTop = scale * presetBarBottom;
-    const float room = height - scale * (panelHeight + panelBottomInset + panelViewGap);
+    const float room = height - scale * (panelHeight + panelBottomInset + (strip ? curveStripHeight + curveStripGap : 0.0f) + panelViewGap);
     const float radius = std::min (width, height) * sphereRadiusFraction * zoom;
     const float fittedRadius = std::min (radius, (room - roomTop - 2.0f * panelFitMargin) / (extent.top - extent.bottom));
 
@@ -750,6 +752,17 @@ juce::Path gearIcon (juce::Point<float> c)
     return p;
 }
 
+// A little graph: a frame with a curve across it, dipping then rising.
+juce::Path graphIcon (juce::Point<float> c)
+{
+    juce::Path p;
+    p.addRoundedRectangle (c.x - 6.5f, c.y - 5.0f, 13.0f, 10.0f, 2.0f);
+    p.startNewSubPath (c.x - 4.5f, c.y + 0.5f);
+    p.cubicTo (c.x - 2.0f, c.y + 3.5f, c.x + 0.5f, c.y + 2.5f, c.x + 1.5f, c.y);
+    p.cubicTo (c.x + 2.5f, c.y - 2.5f, c.x + 3.5f, c.y - 2.5f, c.x + 4.5f, c.y - 2.0f);
+    return p;
+}
+
 juce::Path binIcon (juce::Point<float> c)
 {
     const auto at = [c] (float x, float y) { return juce::Point<float> (c.x + x - 6.0f, c.y + y - 6.0f); };
@@ -789,7 +802,7 @@ juce::Path chevron (juce::Point<float> c, float direction, float size)
 
 void drawBandPanel (juce::Graphics& g, const BandPanelLayout& l, float dpr, float amount,
                     const BandSet& bands, int selected, bool soloed, PanelTarget hover, int activeKnob, bool sidechainConnected,
-                    float levelDb, const ValueEdit* edit)
+                    float levelDb, const ValueEdit* edit, bool graphShown)
 {
     using Kind = PanelTarget::Kind;
 
@@ -937,6 +950,11 @@ void drawBandPanel (juce::Graphics& g, const BandPanelLayout& l, float dpr, floa
         const bool open = l.popup == PanelPopup::dynamics, hovered = hover.kind == Kind::dynamicsMenu;
         toolBack (l.gear, hovered && dynamicsUsable);
         stroke (gearIcon (l.gear.getCentre()), ! dynamicsUsable ? faint.withMultipliedAlpha (0.4f) : open ? accentColour : hovered ? bright : faint, 1.3f);
+    }
+    {
+        const bool hovered = hover.kind == Kind::graph;
+        toolBack (l.graph, hovered);
+        stroke (graphIcon (l.graph.getCentre()), graphShown ? accentColour : hovered ? bright : faint, 1.2f);
     }
 
     // Top right: < number >, remove, close.

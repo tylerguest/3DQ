@@ -12,6 +12,7 @@
       <FILE id="aeb060" name="test_stereo_spectrum.cpp" compile="1" resource="0" file="test_stereo_spectrum.cpp"/>
       <FILE id="974bc1" name="test_bands.cpp" compile="1" resource="0" file="test_bands.cpp"/>
       <FILE id="704d27" name="test_camera.cpp" compile="1" resource="0" file="test_camera.cpp"/>
+      <FILE id="5a7c33" name="test_sphere_tools.cpp" compile="1" resource="0" file="test_sphere_tools.cpp"/>
       <FILE id="f621f0" name="test_preset_bank.cpp" compile="1" resource="0" file="test_preset_bank.cpp"/>
       <FILE id="815c3d" name="test_processor.cpp" compile="1" resource="0" file="test_processor.cpp"/>
       <FILE id="a3c7e1" name="test_layout.cpp" compile="1" resource="0" file="test_layout.cpp"/>
@@ -29,6 +30,8 @@
       <FILE id="e8960d" name="sphere_view.cpp" compile="1" resource="0" file="../source/ui/sphere_view.cpp"/>
       <FILE id="213bdb" name="sphere_view_input.cpp" compile="1" resource="0" file="../source/ui/sphere_view_input.cpp"/>
       <FILE id="7c0299" name="sphere_view_overlay.cpp" compile="1" resource="0" file="../source/ui/sphere_view_overlay.cpp"/>
+      <FILE id="5a7c31" name="sphere_tools.cpp" compile="1" resource="0" file="../source/ui/sphere_tools.cpp"/>
+      <FILE id="5a7c32" name="sphere_tools.h" compile="0" resource="0" file="../source/ui/sphere_tools.h"/>
     </GROUP>
   </MAINGROUP>
   <MODULES>

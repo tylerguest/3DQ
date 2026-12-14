@@ -31,9 +31,89 @@ void SphereView::mouseExit (const juce::MouseEvent&)
     state.panelHover = {};
     state.presetHover = {};
     state.lastInteraction = nowSeconds();
+    state.stripHover = -1;
 
     if (state.dragged < 0)
         state.hovered = -1;
+}
+
+bool SphereView::toolsHoverLocked (juce::Point<float> position)
+{
+    const auto strip = curveStripLocked();
+    const bool overStrip = strip.area.contains (position);
+
+    state.stripHover = overStrip ? strip.bandAt (state.bands, facingLongitude (state.yaw), position) : -1;
+    return overStrip;
+}
+
+bool SphereView::toolsMouseDown (const juce::MouseEvent& e)
+{
+    const std::lock_guard lock (stateLock);
+    const bool left = e.mods.isLeftButtonDown();
+
+    // Anything on the strip is the strip's, so a press there never turns the sphere.
+    if (const auto strip = curveStripLocked(); strip.area.contains (e.position))
+    {
+        const int hit = strip.bandAt (state.bands, facingLongitude (state.yaw), e.position);
+        if (left && hit >= 0)
+        {
+            state.selected = hit;
+            state.panelHidden = false;
+            stripDrag = hit;
+        }
+        updateCursorLocked();
+        return true;
+    }
+
+    return false;
+}
+
+bool SphereView::toolsDoubleClick (const juce::MouseEvent& e)
+{
+    BandSet edited;
+
+    {
+        const std::lock_guard lock (stateLock);
+        const auto strip = curveStripLocked();
+
+        if (! strip.area.contains (e.position))
+            return false;
+
+        // On the strip: a band goes, or one is added at the frequency and gain clicked.
+        if (const int hit = strip.bandAt (state.bands, facingLongitude (state.yaw), e.position); hit >= 0)
+        {
+            state.bands.remove (hit);
+            state.hovered = state.stripHover = -1;
+            stripDrag = -1;
+        }
+        else
+        {
+            const int slot = state.bands.freeSlot();
+            if (slot < 0)
+                return true;
+
+            Band band;
+            band.id = slot;
+            band.stereo = true;
+            band.lat = freqToLat (strip.freqForX (e.position.x));
+            band.lon = 0;
+            band.gainDb = std::round (std::clamp (strip.dbForY (e.position.y), -maxGainDb, maxGainDb) * 10.0f) / 10.0f;
+            state.bands.add (band);
+            state.selected = slot;
+            state.panelHidden = false;
+
+            if (! state.panelOpen)
+            {
+                state.panelOpen = true;
+                updatePanelFitLocked();
+            }
+        }
+
+        edited = state.bands;
+    }
+
+    notifyBandsEdited (edited);
+    return true;
 }
 
 bool SphereView::presetMouseDown (const juce::MouseEvent& e)
@@ -222,6 +302,10 @@ bool SphereView::panelMouseDown (const juce::MouseEvent& e)
                 break;
             case Kind::solo:      state.soloLatched = state.soloLatched == band->id ? -1 : band->id; break;
             case Kind::mute:      band->muted = ! band->muted; changed = true; break;
+            case Kind::graph:
+                state.graphShown = ! state.graphShown;
+                state.fitGoal = panelFitLocked (state.panY);
+                break;
             case Kind::remove:
                 state.bands.remove (band->id);
                 validateSelectionLocked();
@@ -405,11 +489,6 @@ void SphereView::mouseDown (const juce::MouseEvent& e)
     // of a double-click on it: that drops it, and the double-click resets.
     endValueEdit (e.getNumberOfClicks() < 2);
 
-    {
-        const std::lock_guard lock (stateLock);
-        state.clicked = true;
-    }
-
     presetTookPress = presetMouseDown (e);
 
     if (presetTookPress || overHelpButton (e.position))
@@ -445,7 +524,7 @@ void SphereView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
-    if (panelMouseDown (e))
+    if (panelMouseDown (e) || toolsMouseDown (e))
         return;
 
     BandSet edited;
@@ -573,7 +652,11 @@ void SphereView::pointerMoved (const juce::MouseEvent& e)
     }
 
     if (presetPointerMoved (e) || panelPointerMoved (e))
+    {
+        const std::lock_guard lock (stateLock);
+        state.stripHover = -1;
         return;
+    }
 
     BandSet edited;
     bool changed = false;
@@ -597,7 +680,19 @@ void SphereView::pointerMoved (const juce::MouseEvent& e)
             return;
         }
 
-        if (gainDrag.has_value())
+        if (stripDrag >= 0)
+        {
+            if (auto* band = state.bands.find (stripDrag))
+            {
+                const auto strip = curveStripLocked();
+                band->lat = freqToLat (strip.freqForX (e.position.x));
+                if (! band->isCut())
+                    band->gainDb = std::round (std::clamp (strip.dbForY (e.position.y), -maxGainDb, maxGainDb) * 10.0f) / 10.0f;
+                edited = state.bands;
+                changed = true;
+            }
+        }
+        else if (gainDrag.has_value())
         {
             if (auto* band = state.bands.find (gainDrag->band))
             {
@@ -642,7 +737,8 @@ void SphereView::pointerMoved (const juce::MouseEvent& e)
             }
             else if (! pressed.has_value())
             {
-                state.hovered = state.helpHovered ? -1 : hitBand (device, camera);
+                const bool overTool = ! state.helpHovered && toolsHoverLocked (e.position);
+                state.hovered = state.helpHovered || overTool ? -1 : hitBand (device, camera);
             }
 
             updateCursorLocked();
@@ -728,12 +824,15 @@ void SphereView::mouseUp (const juce::MouseEvent& e)
     knobDrag.reset();
     positionDrag = false;
     pressed.reset();
+    stripDrag = -1;
     state.lastInteraction = now;
     state.helpHovered = overHelpButton (e.position);
     state.panelHover = panelTargetLocked (e.position);
     state.presetHover = presetLayoutLocked().hit (e.position, state.presetMenuOpen);
-    state.hovered = state.helpHovered || state.trimHovered >= 0 || state.panelHover.kind != PanelTarget::Kind::none || state.presetHover.kind != PresetTarget::Kind::none
-                        ? -1 : hitBand (toDevice (e.position), cameraLocked());
+    const bool elsewhere = state.helpHovered || state.trimHovered >= 0 || state.panelHover.kind != PanelTarget::Kind::none
+                           || state.presetHover.kind != PresetTarget::Kind::none;
+    const bool overTool = ! elsewhere && toolsHoverLocked (e.position);
+    state.hovered = elsewhere || overTool ? -1 : hitBand (toDevice (e.position), cameraLocked());
     updateCursorLocked();
 }
 
@@ -748,7 +847,7 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
         return;
     }
 
-    if (panelDoubleClick (e))
+    if (panelDoubleClick (e) || toolsDoubleClick (e))
         return;
 
     BandSet edited;
@@ -785,11 +884,12 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
         {
             Vec3 surface;
 
-            if (! camera.pickSphere (device.x, device.y, false, 1.0f, surface))
+            if (! pickNearSurface (camera, state.bands, device.x, device.y, surface))
             {
                 // The background: back to the centre, which with the panel open
                 // is the middle of the space above it.
                 state.recentring = true;
+                state.fitGoal.reset();
                 state.recentreFit = panelFitLocked (0.0f);
                 state.recentreRest = restCentreLocked();
                 return;
@@ -802,7 +902,7 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
 
             Band band;
             band.id = slot;
-            band.stereo = true; // like a conventional EQ; the click's longitude is kept for switching to mono
+            band.stereo = true; // like a conventional EQ, on the Mid line
             setLatLon (band, surface);
             state.bands.add (band);
 

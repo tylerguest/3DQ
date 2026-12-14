@@ -231,6 +231,28 @@ public:
         swa.border_pixel = 0;
         swa.event_mask = embeddedWindowEventMask;
 
+        // When the window grows, the area it grows into shows its background until
+        // the next frame is drawn at the new size. With none set that is black, or
+        // whatever was there before: fill it with the editors' dark grey instead,
+        // and keep the last frame where it is rather than clearing it all.
+        swa.background_pixel = std::invoke ([v = visual, d = depth]
+        {
+            const auto channel = [] (unsigned long mask, unsigned long value)
+            {
+                if (mask == 0)
+                    return 0ul;
+                int shift = 0;
+                while (((mask >> shift) & 1) == 0)
+                    ++shift;
+                return ((value * (mask >> shift)) / 255) << shift;
+            };
+            const auto rgb = v->red_mask | v->green_mask | v->blue_mask;
+            const auto all = d >= 32 ? 0xfffffffful : ((1ul << d) - 1);
+            return (all & ~rgb) // any alpha bits: opaque
+                 | channel (v->red_mask, 17) | channel (v->green_mask, 17) | channel (v->blue_mask, 16);
+        });
+        swa.bit_gravity = NorthWestGravity;
+
         const auto physicalBounds = getPhysicalBounds();
 
         embeddedWindow = X11Symbols::getInstance()->xCreateWindow (display,
@@ -243,7 +265,7 @@ public:
                                                                    depth,
                                                                    InputOutput,
                                                                    visual,
-                                                                   CWBorderPixel | CWColormap | CWEventMask,
+                                                                   CWBorderPixel | CWColormap | CWEventMask | CWBackPixel | CWBitGravity,
                                                                    &swa);
 
         peerListener.emplace (component, embeddedWindow);

@@ -125,10 +125,13 @@ inline float freqToLat (float freq)
     return (t * 2.0f - 1.0f) * halfPi;
 }
 
+// Where a band's node sits. A stereo band is a belt all the way round, so its
+// node sits on the Mid line (longitude 0) whatever longitude it has kept.
 inline Vec3 bandDirection (const Band& b)
 {
     const float c = std::cos (b.lat);
-    return { c * std::sin (b.lon), std::sin (b.lat), c * std::cos (b.lon) };
+    const float lon = b.stereo ? 0.0f : b.lon;
+    return { c * std::sin (lon), std::sin (b.lat), c * std::cos (lon) };
 }
 
 inline BandDirections directionsOf (const BandSet& bands)
@@ -282,6 +285,33 @@ inline float axisOverlap (float lonBand, float lon)    { return (1.0f + std::cos
 
 inline float bandOverlap (const Band& b, float lon)    { return b.stereo ? 1.0f : axisOverlap (b.lon, lon); }
 
+// The EQ's real response in dB at frequency f, for the stereo axis at
+// longitude lon: each band's filter, weighted by how much it acts on that axis.
+inline float responseDb (const BandSet& bands, float f, float lon)
+{
+    float db = 0;
+
+    for (const auto& b : bands)
+    {
+        if (b.muted)
+            continue;
+
+        const float overlap = bandOverlap (b, lon);
+        if (overlap <= 0.0f)
+            continue;
+
+        const float fc = latToFreq (b.lat);
+        if (b.isCut())
+            db += overlap * cutResponseDb (b.type, fc, b.slope, f);
+        else if (b.isShelf())
+            db += overlap * shelfResponseDb (b, b.displayGain(), f);
+        else
+            db += overlap * peakResponseDb (b.displayGain(), b.q, f / fc);
+    }
+
+    return db;
+}
+
 // bell (i, dot): bell i's displacement at cosine dot from its centre, so a
 // renderer can look it up rather than work out the response.
 template <typename BellDisplacement>
@@ -335,10 +365,12 @@ inline float surfaceRadius (float r)
     return r > knee ? knee + room * (1.0f - std::exp ((knee - r) / room)) : r;
 }
 
+// Moves a band to direction d; a stereo band only follows its latitude and
+// stays on the Mid line.
 inline void setLatLon (Band& b, Vec3 d)
 {
     b.lat = std::asin (std::clamp (d.y, -1.0f, 1.0f));
-    b.lon = std::atan2 (d.x, d.z);
+    b.lon = b.stereo ? 0.0f : std::atan2 (d.x, d.z);
 }
 
 } // namespace threedq

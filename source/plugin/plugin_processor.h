@@ -113,6 +113,7 @@ public:
 
     // Copy the most recent numSamples (<= analysisRingSize) of each channel.
     void copyRecentOutput (float* left, float* right, int numSamples) const      { outputRing.copyRecent (left, right, numSamples); }
+    void copyRecentInput (float* left, float* right, int numSamples) const       { inputRing.copyRecent (left, right, numSamples); } // after the input gain, before the EQ
     void copyRecentSidechain (float* left, float* right, int numSamples) const   { sidechainRing.copyRecent (left, right, numSamples); }
     double getAnalysisSampleRate() const { return analysisSampleRate.load(); }
 
@@ -170,7 +171,7 @@ private:
 
     std::array<BandParamPointers, maxBands> bandParams;
 
-    AnalysisRing outputRing, sidechainRing;
+    AnalysisRing inputRing, outputRing, sidechainRing;
     std::atomic<juce::uint32> lastSidechainSoundMs { 0 }; // Time::getMillisecondCounter() when it was last heard
     std::atomic<bool> sidechainHeard { false };
     std::atomic<juce::uint32> lastBlockMs { 0 };           // the same, for the last processBlock

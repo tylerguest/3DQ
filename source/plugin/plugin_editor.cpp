@@ -334,6 +334,8 @@ void ThreeDQEditor::readLiveAudio (SphereView::LiveAudio& live)
 {
     audioProcessor.copyRecentOutput (recentLeft.data(), recentRight.data(), StereoSpectrum::fftSize);
     live.spectrum = spectrum.analyse (recentLeft.data(), recentRight.data(), audioProcessor.getAnalysisSampleRate());
+    audioProcessor.copyRecentInput (recentLeft.data(), recentRight.data(), StereoSpectrum::fftSize);
+    live.input = inputSpectrum.analyse (recentLeft.data(), recentRight.data(), audioProcessor.getAnalysisSampleRate());
 
     // The meters: each channel's loudest sample since the last frame, at any
     // sample rate. The processor holds them while the window is closed, so the

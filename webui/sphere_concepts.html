@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sphere Concepts</title>
+<style>
+  :root { --bg: #0e0e0d; --text: #e8e4da; --muted: #8f8b81; --boost: #ff8a2a; --cut: #e5484d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 Inter, "Segoe UI", system-ui, sans-serif; }
+  header { padding: 22px 28px 4px; }
+  h1 { margin: 0 0 4px; font-size: 17px; font-weight: 600; }
+  header p { margin: 0; color: var(--muted); max-width: 900px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 16px 28px 32px; }
+  figure { margin: 0; padding: 12px; border-radius: 12px; background: #151514; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.05); }
+  figcaption { margin-bottom: 8px; min-height: 52px; }
+  figcaption b { font-size: 13.5px; font-weight: 600; }
+  figcaption span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .stage { position: relative; border-radius: 8px; overflow: hidden; background: #111110; aspect-ratio: 760 / 700; }
+  .stage img, .stage svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .stage img { object-fit: cover; object-position: 50% 30%; }
+  text { font-family: Inter, "Segoe UI", system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<header>
+  <h1>3DQ sphere: usability concepts</h1>
+  <p>Each one is drawn over a real render of the sphere with the same four bands: a 90 Hz cut, a 450 Hz boost on the Left channel, a 2.4 kHz boost and a 9 kHz high shelf. The colours stay as they are.</p>
+</header>
+<div class="grid" id="grid"></div>
+<script>
+"use strict";
+const VB = "120 30 760 700"; // the crop of the 1000 x 800 render
+const C = { text: "#e8e4da", muted: "#8f8b81", pale: "#fffcf4", boost: "#ff8a2a", cut: "#e5484d", accent: "#f2c14e", panel: "rgba(22,22,21,0.92)" };
+const fmtF = (f) => f >= 1000 ? (f / 1000).toFixed(f >= 10000 ? 0 : 1).replace(/\.0$/, "") + "k" : Math.round(f) + "";
+const bandColour = (g) => g >= 0 ? C.boost : C.cut;
+
+function polyline(pts, keep, stroke, width, extra = "") {
+  // Split into runs where keep(p) holds.
+  let d = "", open = false;
+  for (const p of pts) {
+    if (keep(p)) { d += (open ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); open = true; }
+    else open = false;
+  }
+  return d ? `<path d="${d}" fill="none" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round" ${extra}/>` : "";
+}
+const label = (x, y, s, { size = 13, fill = C.text, anchor = "middle", weight = 500 } = {}) =>
+  `<text x="${x}" y="${y}" font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}" dominant-baseline="middle">${s}</text>`;
+const pill = (x, y, w, h, body, stroke = "rgba(255,255,255,0.12)") =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="${C.panel}" stroke="${stroke}"/>` + body;
+function node(n, i, { selected = false, hollow = false } = {}) {
+  const c = bandColour(n.g);
+  const r = selected ? 11 : 9;
+  return `<circle cx="${n.x}" cy="${n.y}" r="${r + 5}" fill="${c}" opacity="${hollow ? 0 : 0.18}"/>` +
+    `<circle cx="${n.x}" cy="${n.y}" r="${r}" fill="${hollow ? "rgba(14,14,13,0.6)" : c}" stroke="${hollow ? c : C.pale}" stroke-width="${hollow ? 2 : 1.5}" ${hollow ? 'stroke-dasharray="3 3"' : ""}/>` +
+    label(n.x, n.y + 0.5, i + 1, { size: 11, weight: 700, fill: hollow ? c : "#141412" });
+}
+
+const concepts = [
+  {
+    title: "1. A map on the sphere",
+    text: "Faint rings at 100 Hz, 1k and 10k, labelled at the rim, plus the L, M and R lines, so you can see where a click will land before you make it.",
+    view: "main",
+    draw(g) {
+      let s = "";
+      for (const f of ["100", "1000", "10000"]) {
+        s += polyline(g.rings[f], (p) => p[2] > 0, "rgba(255,252,244,0.6)", 1.4, 'stroke-dasharray="4 4"');
+        const rim = g.rings[f].filter((p) => p[2] > 0).sort((a, b) => a[0] - b[0])[0];
+        if (rim) s += pill(rim[0] - 50, rim[1] - 11, 40, 22, label(rim[0] - 30, rim[1], fmtF(+f), { size: 12, fill: C.text }));
+      }
+      for (const m of ["L", "R"]) s += polyline(g.meridians[m], (p) => p[2] > 0, "rgba(255,252,244,0.45)", 1.4, 'stroke-dasharray="4 4"');
+      for (const m of ["L", "M", "R"]) {
+        const eq = g.meridians[m][32];
+        if (eq[2] > 0) s += `<circle cx="${eq[0]}" cy="${eq[1]}" r="12" fill="${C.panel}" stroke="rgba(255,255,255,0.3)"/>` + label(eq[0], eq[1] + 0.5, m, { size: 12, weight: 700 });
+      }
+      g.nodes.forEach((n, i) => { s += node(n, i); });
+      return s;
+    },
+  },
+  {
+    title: "2. See where a band will go",
+    text: "Over the sphere the pointer shows a crosshair (its frequency ring and stereo line) and a ghost node with a readout. Double-click drops the band exactly there.",
+    view: "main",
+    draw(g) {
+      const ring = g.rings["1000"], mid = g.meridians.M;
+      let s = polyline(ring, (p) => p[2] > 0, "rgba(255,252,244,0.7)", 1.5);
+      s += polyline(mid, (p) => p[2] > 0, "rgba(255,252,244,0.7)", 1.5);
+      // The crossing point.
+      let best = null, bd = 1e9;
+      for (const p of ring) if (p[2] > 0) for (const q of mid) { const d = Math.hypot(p[0] - q[0], p[1] - q[1]); if (d < bd) { bd = d; best = p; } }
+      const [x, y] = best;
+      s += `<circle cx="${x}" cy="${y}" r="10" fill="none" stroke="${C.pale}" stroke-width="1.5" stroke-dasharray="3 3"/>`;
+      s += `<path d="M${x + 14} ${y + 16} l0 18 l5 -5 l7 9 l3 -2 l-7 -9 l7 -1 z" fill="${C.pale}" stroke="#111" stroke-width="1"/>`;
+      s += pill(x + 22, y - 44, 150, 28, label(x + 97, y - 30, "+  1.0 kHz · Mid", { size: 13 }));
+      g.nodes.forEach((n, i) => { s += node(n, i); });
+      return s;
+    },
+  },
+  {
+    title: "3. Handles on the selected band",
+    text: "The selected node grows a Q ring you drag to widen or narrow it and a gain arrow, with its values in a small tag beside it. Other nodes are numbered so they match the band list.",
+    view: "main",
+    draw(g) {
+      let s = "";
+      const n = g.nodes[2];
+      s += `<circle cx="${n.x}" cy="${n.y}" r="42" fill="none" stroke="${C.boost}" stroke-width="2" opacity="0.8"/>`;
+      s += `<circle cx="${n.x + 42}" cy="${n.y}" r="5" fill="${C.pale}"/><circle cx="${n.x - 42}" cy="${n.y}" r="5" fill="${C.pale}"/>`;
+      s += `<path d="M${n.x} ${n.y - 18} L${n.x} ${n.y - 32} M${n.x - 5} ${n.y - 27} L${n.x} ${n.y - 33} L${n.x + 5} ${n.y - 27}" stroke="${C.pale}" stroke-width="2" fill="none" stroke-linecap="round"/>`;
+      s += `<path d="M${n.x} ${n.y + 18} L${n.x} ${n.y + 32} M${n.x - 5} ${n.y + 27} L${n.x} ${n.y + 33} L${n.x + 5} ${n.y + 27}" stroke="${C.pale}" stroke-width="2" fill="none" stroke-linecap="round" opacity="0.5"/>`;
+      s += pill(n.x + 56, n.y - 16, 178, 32,
+        label(n.x + 72, n.y, "2.40 kHz", { size: 13, anchor: "start", weight: 600 }) +
+        label(n.x + 145, n.y, "+5.0", { size: 13, anchor: "start", fill: C.boost, weight: 600 }) +
+        label(n.x + 190, n.y, "Q 0.9", { size: 13, anchor: "start", fill: C.muted }), "rgba(255,138,42,0.5)");
+      g.nodes.forEach((m, i) => { s += node(m, i, { selected: i === 2 }); });
+      return s;
+    },
+  },
+  {
+    title: "4. Never lose a band behind it",
+    text: "Nodes round the back show hollow, with a dashed lead to a pin on the rim. Clicking the pin spins the sphere to bring that band to the front.",
+    view: "back",
+    draw(g) {
+      let s = "";
+      const cx = g.cx, cy = g.cy, R = g.r * 1.13;
+      g.nodes.forEach((n, i) => {
+        if (n.z >= 0) { s += node(n, i); return; }
+        const a = Math.atan2(n.y - cy, n.x - cx);
+        const px = cx + Math.cos(a) * R, py = cy + Math.sin(a) * R;
+        s += `<path d="M${n.x} ${n.y} L${px} ${py}" stroke="${bandColour(n.g)}" stroke-width="1.3" stroke-dasharray="3 4" opacity="0.7"/>`;
+        s += node(n, i, { hollow: true });
+        s += `<circle cx="${px}" cy="${py}" r="13" fill="${C.panel}" stroke="${bandColour(n.g)}" stroke-width="1.5"/>` +
+          `<path d="M${px - 4} ${py - 3} l4 4 l4 -4" transform="rotate(${a * 180 / Math.PI - 90} ${px} ${py})" stroke="${C.pale}" stroke-width="1.6" fill="none"/>`;
+        s += label(px + Math.cos(a) * 24, py + Math.sin(a) * 24, fmtF(n.f), { size: 12, fill: C.muted });
+      });
+      return s;
+    },
+  },
+  {
+    title: "5. Jump to a view",
+    text: "A small compass in the corner: click M, L, R or S to swing that side to the front, Top to look down the frequency axis, and a pause button that stops or restarts the auto-rotation.",
+    view: "main",
+    draw(g) {
+      let s = "";
+      g.nodes.forEach((n, i) => { s += node(n, i); });
+      const x = 790, y = 120, r = 52;
+      s += `<circle cx="${x}" cy="${y}" r="${r + 18}" fill="${C.panel}" stroke="rgba(255,255,255,0.12)"/>`;
+      s += `<ellipse cx="${x}" cy="${y}" rx="${r}" ry="${r * 0.42}" fill="none" stroke="rgba(255,255,255,0.18)"/>`;
+      const pts = { M: [0, 1], R: [1, 0], S: [0, -1], L: [-1, 0] };
+      for (const [k, [u, v]] of Object.entries(pts)) {
+        const px = x + u * r, py = y + v * r * 0.42;
+        const on = k === "M";
+        s += `<circle cx="${px}" cy="${py}" r="11" fill="${on ? C.accent : "#262624"}" stroke="rgba(255,255,255,0.2)"/>` + label(px, py + 0.5, k, { size: 11, weight: 700, fill: on ? "#141412" : C.text });
+      }
+      s += `<circle cx="${x}" cy="${y - 34}" r="10" fill="#262624" stroke="rgba(255,255,255,0.2)"/>` + label(x, y - 33.5, "T", { size: 10, weight: 700 });
+      const qx = x + 60, qy = y + 62;
+      s += `<circle cx="${qx}" cy="${qy}" r="14" fill="${C.panel}" stroke="rgba(255,255,255,0.2)"/>` +
+        `<rect x="${qx - 5}" y="${qy - 6}" width="3.5" height="12" fill="${C.text}"/><rect x="${qx + 1.5}" y="${qy - 6}" width="3.5" height="12" fill="${C.text}"/>`;
+      return s;
+    },
+  },
+  {
+    title: "6. A flat curve under the sphere",
+    text: "A strip along the bottom shows the familiar 2D curve for the stereo line you're facing, with the same nodes and the spectrum behind it. Drag either one; the sphere is for stereo, the strip for precise frequency and gain.",
+    view: "main",
+    draw(g) {
+      let s = "";
+      g.nodes.forEach((n, i) => { s += node(n, i); });
+      const x0 = 150, x1 = 850, y0 = 610, h = 100, mid = y0 + h / 2;
+      s += `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${h}" rx="10" fill="${C.panel}" stroke="rgba(255,255,255,0.1)"/>`;
+      const fx = (f) => x0 + 10 + (x1 - x0 - 20) * Math.log(f / 20) / Math.log(1000);
+      const bands = [[90, -6, 0.5], [450, 4 * 0.5, 0.4], [2400, 5, 1.2]];
+      const resp = (f) => bands.reduce((a, [c, g, w]) => a + g * Math.exp(-Math.pow(Math.log2(f / c), 2) / w), 0) + 3 / (1 + Math.exp(-Math.log2(f / 9000) * 3));
+      let spec = "", curve = "";
+      for (let k = 0; k <= 160; k++) {
+        const f = 20 * Math.pow(1000, k / 160), x = fx(f);
+        const lvl = 0.75 - 0.35 * Math.log10(f / 20) / 3 + 0.12 * Math.sin(k * 0.9) * Math.exp(-k / 60) + 0.04 * Math.sin(k * 2.7);
+        spec += (k ? "L" : "M") + x.toFixed(1) + " " + (y0 + h - lvl * h * 0.8 + resp(f) * 2).toFixed(1);
+        curve += (k ? "L" : "M") + x.toFixed(1) + " " + (mid - resp(f) * 4).toFixed(1);
+      }
+      s += `<path d="${spec} L${fx(20000)} ${y0 + h} L${fx(20)} ${y0 + h} Z" fill="rgba(110,170,255,0.12)"/>`;
+      for (const f of [100, 1000, 10000]) s += `<path d="M${fx(f)} ${y0 + 6} L${fx(f)} ${y0 + h - 6}" stroke="rgba(255,255,255,0.06)"/>` + label(fx(f) + 4, y0 + h - 10, fmtF(f), { size: 10, fill: C.muted, anchor: "start" });
+      s += `<path d="M${x0 + 10} ${mid} L${x1 - 10} ${mid}" stroke="rgba(255,255,255,0.1)"/>`;
+      s += `<path d="${curve}" fill="none" stroke="${C.pale}" stroke-width="1.8"/>`;
+      [[90, -6], [450, 2], [2400, 5], [9000, 3]].forEach(([f, gdb], i) => {
+        const x = fx(f), y = mid - resp(f) * 4;
+        s += `<circle cx="${x}" cy="${y}" r="7" fill="${bandColour(gdb)}" stroke="${C.pale}" stroke-width="1.2"/>` + label(x, y + 0.5, i + 1, { size: 9, weight: 700, fill: "#141412" });
+      });
+      s += label(x0 + 14, y0 + 13, "Mid", { size: 11, fill: C.muted, anchor: "start", weight: 600 });
+      return s;
+    },
+  },
+];
+
+const geometry = {};
+Promise.all(["main", "back"].map((v) => fetch(`concept_shots/${v}.json`).then((r) => r.json()).then((j) => { geometry[v] = j; }))).then(() => {
+  const grid = document.getElementById("grid");
+  for (const c of concepts) {
+    const fig = document.createElement("figure");
+    fig.innerHTML = `<figcaption><b>${c.title}</b><span>${c.text}</span></figcaption>
+      <div class="stage"><svg viewBox="${VB}" preserveAspectRatio="xMidYMid slice"><image href="concept_shots/${c.view}.png" x="0" y="0" width="1000" height="800"/>${c.draw(geometry[c.view])}</svg></div>`;
+    grid.appendChild(fig);
+  }
+  document.body.dataset.ready = "1";
+});
+</script>
+</body>
+</html>

@@ -47,6 +47,8 @@
         <FILE id="0bb689" name="sphere_view_detail.h" compile="0" resource="0" file="source/ui/sphere_view_detail.h"/>
         <FILE id="457bb1" name="sphere_view_input.cpp" compile="1" resource="0" file="source/ui/sphere_view_input.cpp"/>
         <FILE id="30ef25" name="sphere_view_overlay.cpp" compile="1" resource="0" file="source/ui/sphere_view_overlay.cpp"/>
+        <FILE id="5a7c31" name="sphere_tools.cpp" compile="1" resource="0" file="source/ui/sphere_tools.cpp"/>
+        <FILE id="5a7c32" name="sphere_tools.h" compile="0" resource="0" file="source/ui/sphere_tools.h"/>
       </GROUP>
     </GROUP>
   </MAINGROUP>

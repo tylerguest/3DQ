@@ -62,7 +62,7 @@ private:
     std::atomic<bool> applyingSphereEdit { false };
     std::atomic<bool> hostChangedBands { false };
 
-    StereoSpectrum spectrum, sidechainSpectrum;
+    StereoSpectrum spectrum, inputSpectrum, sidechainSpectrum;
     // The host track last shown, so it's only passed on when it changes.
     std::optional<juce::String> shownTrackName;
     std::optional<juce::uint32> shownTrackColour;

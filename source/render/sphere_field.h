@@ -1,15 +1,14 @@
 /*
   ==============================================================================
 
-    SphereField: the sphere's particles. The surface's shape is the EQ alone;
-    a dot's size and brightness are the audio at its frequency and stereo
-    position, and it turns orange or red where the EQ is changing real signal.
-    The audio also stands up as spikes, like the spectrum behind a 2D EQ's
-    curve: each dot's spike is the level at its frequency and stereo position,
-    quick to rise and quicker to read than the glow. They stand on the EQ's
-    surface and measure the output, so a boost grows them and a cut shrinks
-    them; they take the dot's colour, orange or red where the EQ changes real
-    audio.
+    SphereField: the sphere's particles. With no audio the surface's shape is
+    the EQ. While audio plays it is a wave ball: each point's radius is the
+    output's level at its frequency (up) and stereo position (around), so the
+    shape is the sound, breathing with it. A mono signal has nothing at Side,
+    so the back rests on a smooth inner sphere. The EQ shows as the difference
+    from the input: a faint skin where the dry sound was, and the gap filled
+    orange where a boost added level or red where a cut took it away. A band
+    over silence changes nothing, so it shows nothing.
     With a sidechain coming in, its spectrum is a faint ghost shell just
     outside the sphere, laid out the same way (frequency up, stereo around). It
     glows where it meets loud audio on this track: where the two mask each
@@ -37,8 +36,11 @@ public:
     SphereField();
 
     // sidechain: the sidechain input's spectrum, or null when none is connected.
+    // spectrum: the output, after the EQ; input: before it, for the dry skin;
+    // sidechain: null when none is connected.
     void update (const BandSet& bands, const Camera& camera, const StereoSpectrum::Result& spectrum,
-                 const StereoSpectrum::Result* sidechain, double timeSeconds, float dt, SpriteList& out);
+                 const StereoSpectrum::Result& input, const StereoSpectrum::Result* sidechain,
+                 double timeSeconds, float dt, SpriteList& out);
 
     // How strongly the lows, mids and highs glow behind the sphere: 0..1, slow.
     const std::array<float, 3>& getHazeLevels() const    { return hazeLevels; }
@@ -51,15 +53,19 @@ private:
     // frequency and stereo position (0..1, 60 dB).
     struct HeldSpectrum
     {
-        // How it follows the audio: rise and fall times (s), and whether it is
-        // blurred widely across frequency (the glow) or only lightly (the spikes).
+        // How it follows the audio: rise and fall times (s).
         float attack, release;
-        bool wideBlur;
         std::array<float, numSpectrumBands> tilt {}; // a gain per band, applied when reading levels
 
         std::array<float, numSpectrumBands> heldLL {}, heldRR {}, heldLR {};
         std::array<float, numSpectrumBands> smoothLL {}, smoothRR {}, smoothLR {};
         std::array<float, numSpectrumBands * lonCells> levels {};
+        // For the wave ball: how far out each point stands, 0..1. The band's
+        // loudest direction sets its size on the dB scale; around the stereo
+        // field it falls with amplitude, not dB, so a mono sound, with nothing
+        // at Side, is a smooth egg towards Mid rather than a torn wall.
+        bool shaped = false;
+        std::array<float, numSpectrumBands * lonCells> shape {};
     };
 
     void buildParticles();
@@ -67,8 +73,8 @@ private:
     void updateSpectrum (const StereoSpectrum::Result& spectrum, float dt);
     float holdSpectrum (const StereoSpectrum::Result& spectrum, float dt, HeldSpectrum& held) const; // returns the peak
     void updateLevelTable (HeldSpectrum& held) const;
-    float levelInBand (const HeldSpectrum& held, int particle, int band) const;
-    float audioLevelAt (const HeldSpectrum& held, int particle) const;
+    float levelInBand (const HeldSpectrum& held, int particle, int band, bool shape) const;
+    float audioLevelAt (const HeldSpectrum& held, int particle, bool shape = false) const;
     void addVortex (const Band& b, const BandSet& bands, const BandDirections& dirs, const Camera& camera,
                     float time, float dt, SpriteList& out);
     void addCutRings (const Band& b, const BandSet& bands, const BandDirections& dirs, const Camera& camera,
@@ -91,10 +97,10 @@ private:
     std::vector<int> pColour, drawOrder; // drawOrder: the far half first, so nearer balls cover it
     std::vector<float> springOffset, springVelocity;
 
-    std::vector<SpriteStyle> particleStyles, boostRingStyles, cutRingStyles;
-    SpriteStyle midStyle {}, ghostStyle {}, maskStyle {};
+    std::vector<SpriteStyle> particleStyles, ballStyles, boostRingStyles, cutRingStyles; // ballStyles: paler, for the wave ball
+    SpriteStyle midStyle {}, ghostStyle {}, maskStyle {}, dryStyle {}, raisedStyle {}, loweredStyle {};
 
-    HeldSpectrum output, sidechain, spikes;
+    HeldSpectrum output, sidechain, wet, dry; // wet and dry: the ball's output and input
     std::array<float, lonCells> cellLL {}, cellRR {}, cellLR {};
 
     float audioMix = 0;

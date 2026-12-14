@@ -235,6 +235,8 @@ void ThreeDQProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     // The input gain, then the input level for the meter.
     applyGain (inputLevel, inputGain->load (std::memory_order_relaxed), buffer);
     holdPeaks (buffer, inputPeak);
+    // The GUI also shows the audio as it came in, under the EQ's output.
+    inputRing.push (buffer.getReadPointer (0), buffer.getReadPointer (1), buffer.getNumSamples());
 
     eq.process (buffer.getWritePointer (0), buffer.getWritePointer (1), buffer.getNumSamples(), sidechainLeft, sidechainRight);
     applyGain (outputLevel, outputGain->load (std::memory_order_relaxed), buffer);

@@ -42,7 +42,20 @@ public:
                     loudest = b;
             expectEquals (loudest, toneBand);
             expectLessThan (r.ll[2], r.ll[(size_t) toneBand] * 1.0e-6f, "nothing far below it");
-            expectLessThan (r.ll[44], r.ll[(size_t) toneBand] * 1.0e-6f, "nothing far above it");
+            expectLessThan (r.ll[200], r.ll[(size_t) toneBand] * 1.0e-6f, "nothing far above it");
+        }
+
+        beginTest ("Bass notes a semitone apart land in their own bands");
+        for (const double f : { 55.0, 58.27, 110.0, 116.54 })
+        {
+            const auto bass = sine (f, sr, n);
+            const auto r = analyser.analyse (bass.data(), bass.data(), sr);
+            int loudest = 0;
+            for (int b = 0; b < StereoSpectrum::numBands; ++b)
+                if (r.ll[(size_t) b] > r.ll[(size_t) loudest])
+                    loudest = b;
+            const int expected = (int) (std::log (f / minFreq) / std::log ((double) maxFreq / minFreq) * StereoSpectrum::numBands);
+            expectWithinAbsoluteError (loudest, expected, 1, juce::String (f) + " Hz");
         }
 
         beginTest ("Same signal on both sides: ll = rr = lr");
@@ -70,6 +83,17 @@ public:
                 expectEquals (r.lr[(size_t) b], 0.0f);
             }
             expectGreaterThan (r.ll[(size_t) toneBand], 0.0f);
+        }
+
+        beginTest ("Calibrated to dBFS: a sine's power, over the bands it spreads to, is its amplitude squared");
+        for (const double f : { 60.0, 1000.0, 9000.0 })
+        {
+            const auto full = sine (f, sr, n, 1.0f);
+            const auto r = analyser.analyse (full.data(), full.data(), sr);
+            double total = 0;
+            for (int b = 0; b < StereoSpectrum::numBands; ++b)
+                total += r.ll[(size_t) b];
+            expectWithinAbsoluteError (10.0 * std::log10 (total), 0.0, 0.1, juce::String (f) + " Hz");
         }
 
         beginTest ("Level scales with the square of amplitude");
