@@ -17,6 +17,8 @@
 namespace threedq
 {
 
+class StandaloneAudioPlayerWindow;
+
 class ThreeDQEditor  : public juce::AudioProcessorEditor,
                                   private juce::AudioProcessorValueTreeState::Listener,
                                   private juce::Timer
@@ -56,6 +58,7 @@ private:
 
     ThreeDQProcessor& audioProcessor;
     int hostWindowTicks = 0;
+    std::unique_ptr<StandaloneAudioPlayerWindow> audioPlayerWindow;
 
     // Set while we write parameters on the sphere's behalf, so those changes
     // aren't echoed back to it.

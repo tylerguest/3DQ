@@ -773,6 +773,8 @@ void SphereView::mouseUp (const juce::MouseEvent& e)
     if (knobDrag.has_value() && knobDrag->fromValue && ! knobDrag->moved && e.getNumberOfClicks() == 1)
         beginValueEdit (knobDrag->knob, -1);
 
+    BandSet addedBands;
+    {
     const std::lock_guard lock (stateLock);
     const auto now = nowSeconds();
     state.trimDragging = -1;
@@ -808,13 +810,37 @@ void SphereView::mouseUp (const juce::MouseEvent& e)
         }
     }
 
-    // A plain click on empty space clears the highlight and puts the panel
-    // away, until a band is picked again.
+    // A short click on the sphere adds a band. Empty background clicks still
+    // clear the selection; an actual drag remains a sphere rotation.
     if (clickedEmpty)
     {
-        state.selected = -1;
-        state.panelHidden = true;
-        state.panelPopup = PanelPopup::none;
+        Vec3 surface;
+        const auto device = toDevice (e.position);
+        const bool onSphere = pickNearSurface (cameraLocked(), state.bands, device.x, device.y, surface);
+        const bool plainClick = now - pressed->time < clickMaxSeconds
+                                && pressed->position.getDistanceFrom (e.position) < clickMaxTravel;
+        const int slot = state.bands.freeSlot();
+
+        if (plainClick && onSphere && e.getNumberOfClicks() == 1 && slot >= 0)
+        {
+            Band band;
+            band.id = slot;
+            band.stereo = false; // the click sets frequency and stereo axis
+            setLatLon (band, surface);
+            state.bands.add (band);
+            state.selected = slot;
+            state.panelHidden = false;
+            state.panelPopup = PanelPopup::none;
+            state.panelOpen = true;
+            updatePanelFitLocked();
+            addedBands = state.bands;
+        }
+        else if (! (onSphere && e.getNumberOfClicks() > 1))
+        {
+            state.selected = -1;
+            state.panelHidden = true;
+            state.panelPopup = PanelPopup::none;
+        }
     }
 
     state.rotating = false;
@@ -834,6 +860,10 @@ void SphereView::mouseUp (const juce::MouseEvent& e)
     const bool overTool = ! elsewhere && toolsHoverLocked (e.position);
     state.hovered = elsewhere || overTool ? -1 : hitBand (toDevice (e.position), cameraLocked());
     updateCursorLocked();
+    }
+
+    if (addedBands.count > 0)
+        notifyBandsEdited (addedBands);
 }
 
 void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
@@ -856,7 +886,7 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
         const std::lock_guard lock (stateLock);
         state.lastInteraction = nowSeconds();
 
-        if (commandHeld (e.mods) || e.mods.isAltDown()) // two quick gain drags or solos shouldn't remove the band
+        if (commandHeld (e.mods) || e.mods.isAltDown())
             return;
 
         const auto camera = cameraLocked();
@@ -877,14 +907,15 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
         }
         else if (hit >= 0)
         {
-            state.bands.remove (hit);
-            state.hovered = -1;
+            return; // removal is explicit in the panel now
         }
         else
         {
             Vec3 surface;
 
-            if (! pickNearSurface (camera, state.bands, device.x, device.y, surface))
+            if (pickNearSurface (camera, state.bands, device.x, device.y, surface))
+                return; // a plain click adds a band
+            else
             {
                 // The background: back to the centre, which with the panel open
                 // is the middle of the space above it.
@@ -893,35 +924,6 @@ void SphereView::mouseDoubleClick (const juce::MouseEvent& e)
                 state.recentreFit = panelFitLocked (0.0f);
                 state.recentreRest = restCentreLocked();
                 return;
-            }
-
-            const int slot = state.bands.freeSlot();
-
-            if (slot < 0)
-                return;
-
-            Band band;
-            band.id = slot;
-            band.stereo = true; // like a conventional EQ, on the Mid line
-            setLatLon (band, surface);
-            state.bands.add (band);
-
-            // The new band's own bump can lift its node; re-pick on the lifted
-            // surface so the node lands under the cursor.
-            auto* added = state.bands.find (slot);
-            Vec3 lifted;
-            if (camera.pickSphere (device.x, device.y, true, handleRadius (*added, directionsOf (state.bands)), lifted))
-                setLatLon (*added, lifted);
-
-            state.hovered = slot;
-            state.selected = slot;
-            state.panelHidden = false;
-
-            // Open the panel on the new band, fitting the view (new band included) above it.
-            if (! state.panelOpen)
-            {
-                state.panelOpen = true;
-                updatePanelFitLocked();
             }
         }
 

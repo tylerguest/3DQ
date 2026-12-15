@@ -14,17 +14,17 @@ namespace threedq
 
 namespace
 {
-constexpr float panelHeight = 124.0f;
+constexpr float panelHeight = 116.0f;
 constexpr float maxPanelWidth = 456.0f;
 // The body's top edge. Gain sits on its own raised disc, the housing, which
 // overlaps that edge: its top quarter stands out above the panel.
-constexpr float bodyTop = 36.0f;
+constexpr float bodyTop = 32.0f;
 constexpr float housingRadius = 51.0f;
-constexpr float gainY = 52.0f;             // Gain's centre, from the panel's top
-constexpr float sideKnobY = 76.0f, sideKnobSpacing = 76.0f; // Freq's and Q's centres, from Gain's: clear of its well
-constexpr float labelY = 102.0f, labelHeight = 16.0f;       // every knob's name or value, on one line
-constexpr float toolY = 45.0f, toolSize = 22.0f, toolGap = 5.0f; // the corner buttons
-constexpr float pillY = 84.0f, pillHeight = 26.0f;
+constexpr float gainY = 48.0f;             // Gain's centre, from the panel's top
+constexpr float sideKnobY = 68.0f, sideKnobSpacing = 76.0f; // Freq's and Q's centres, from Gain's: clear of its well
+constexpr float labelY = 96.0f, labelHeight = 16.0f;       // every knob's name or value, on one line
+constexpr float toolY = 41.0f, toolSize = 22.0f, toolGap = 5.0f; // the corner buttons
+constexpr float pillY = 76.0f, pillHeight = 26.0f;
 constexpr float edgeInset = 12.0f;
 constexpr float panelBottomInset = bottomBarHeight + 14.0f; // floating clear of the bar
 constexpr float panelViewGap = 10.0f;      // between the sphere's room and Gain's housing

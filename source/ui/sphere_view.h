@@ -8,7 +8,7 @@
       scroll empty space      zoom
       hold wheel and drag     pan the view
       double-click background recentre the view
-      double-click sphere     add a band there
+      click empty sphere     add a band there
       drag a node             move it (height = frequency, around = stereo position)
       Alt+hold a node         solo it while held; drag to sweep it
       scroll on a node        gain
@@ -16,7 +16,7 @@
       Shift+scroll on node    width (Q); on a cut, its slope
       Alt+scroll on node      dynamic range
       Ctrl/Cmd+scroll on node threshold
-      double-click a node     remove it
+      Remove in the panel     remove the selected band
       Shift+double-click      cycle peak -> high pass -> low pass -> low shelf -> high shelf
       right-click a node      mute
       Shift+right-click node  stereo / mono (both channels, or its one stereo position)
@@ -249,7 +249,6 @@ private:
     void drawOverlay (juce::Graphics&, const BandSet&, const Camera&, int hovered, int dragged, int selected, float dt);
     // levelDb: what a dynamic band's detector hears right now.
     void drawNode (juce::Graphics&, const Band&, Vec3 screen, float emphasis, bool selected, float levelDb);
-    void drawLabel (juce::Graphics&, const Band&, Vec3 screen, const Camera&, float liveLevelDb);
     void drawTitle (juce::Graphics&, const Camera&, int soloed);
     void drawBottomBar (juce::Graphics&, const Camera&, int trimHot, const juce::String& trackName, std::optional<juce::Colour> trackColour,
                         const std::optional<ValueEdit>& edit);

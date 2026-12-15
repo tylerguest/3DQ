@@ -66,10 +66,36 @@ void SphereView::drawOverlay (juce::Graphics& g, const BandSet& bands, const Cam
         drawNode (g, b, screenPosition (bands, dirs, b, camera), emphasis, b.id == selected, live.levelDb[(size_t) b.id]);
     }
 
-    const int labelled = dragged >= 0 ? dragged : hovered;
-    for (const auto& b : bands)
-        if (b.id == labelled)
-            drawLabel (g, b, screenPosition (bands, dirs, b, camera), camera, live.levelDb[(size_t) b.id]);
+    // Keep a quiet identity cue beside the selected handle so it is easy to
+    // connect the globe selection to the numbered controls in the panel.
+    if (const auto* band = bands.find (selected))
+    {
+        const auto s = screenPosition (bands, dirs, *band, camera);
+        const float core = (5.5f + 2.0f * nodeEmphasis[(size_t) band->id]) * dpr;
+        const float ring = core + (5.0f + 1.5f * nodeEmphasis[(size_t) band->id]) * dpr;
+        const auto font = uiFont (9.0f * dpr, true);
+        const auto text = juce::String ("BAND ") + juce::String (band->id + 1);
+        const float padX = 5.0f * dpr;
+        const float tagH = 15.0f * dpr;
+        const float tagW = juce::GlyphArrangement::getStringWidth (font, text) + padX * 2.0f;
+        float tagX = s.x + ring + 6.0f * dpr;
+        if (tagX + tagW > camera.width - 8.0f * dpr)
+            tagX = s.x - ring - 6.0f * dpr - tagW;
+        const float tagY = std::clamp (s.y - tagH * 0.5f, 8.0f * dpr, camera.height - tagH - 8.0f * dpr);
+        const juce::Rectangle<float> tag (tagX, tagY, tagW, tagH);
+        const float anchorX = tagX > s.x ? tagX : tag.getRight();
+
+        g.setColour (boostColour.withAlpha (0.7f));
+        g.drawLine (tagX > s.x ? s.x + ring : s.x - ring, s.y, anchorX, tag.getCentreY(), 1.0f * dpr);
+        g.setColour (graphite.withAlpha (0.92f));
+        g.fillRoundedRectangle (tag, 4.0f * dpr);
+        g.setColour (boostColour.withAlpha (0.62f));
+        g.drawRoundedRectangle (tag, 4.0f * dpr, 1.0f * dpr);
+        g.setFont (font);
+        g.setColour (textColour);
+        g.drawText (text, tag, juce::Justification::centred, false);
+    }
+
 }
 
 // A band node, styled like a small hardware control: a ball in the band's
@@ -249,69 +275,6 @@ void SphereView::drawNode (juce::Graphics& g, const Band& b, Vec3 s, float empha
         g.setColour (faded (b.muted ? juce::Colour (110, 107, 100) : neutral ? textColour.withAlpha (0.8f) : graphite.withAlpha (0.85f)));
         stroke (glyph, 1.4f);
     }
-}
-
-void SphereView::drawLabel (juce::Graphics& g, const Band& b, Vec3 s, const Camera& camera, float liveLevelDb)
-{
-    juce::StringArray lines;
-    const auto freq = formatFreq (latToFreq (b.lat));
-
-    if (b.isCut())
-    {
-        lines.add ((b.type == FilterType::lowCut ? "High pass  " : "Low pass  ") + freq);
-        lines.add (juce::String (b.slope) + " dB/oct  " + dot + "  " + (b.stereo ? juce::String ("Stereo") : panLabel (b.lon)));
-    }
-    else
-    {
-        const juce::String shelfName = b.type == FilterType::lowShelf ? "Low shelf  " : b.type == FilterType::highShelf ? "High shelf  " : "";
-        lines.add (shelfName + freq + "  " + formatGain (b.gainDb));
-        lines.add ("Q " + formatQ (b.q) + "  " + dot + "  " + (b.stereo ? juce::String ("Stereo") : panLabel (b.lon)));
-    }
-
-    if (! b.stereo)
-        lines.add (midSideLabel (b.lon));
-
-    if (b.range != 0.0f && ! b.isCut())
-    {
-        lines.add ("Dyn " + formatGain (b.range) + "  " + dot + "  Thresh " + formatDb (b.threshold) + " dB"
-                   + (b.externalSidechain ? "  " + dot + "  SC" : juce::String()));
-        lines.add (formatRatio (b.ratio) + "  " + dot + "  Attack " + formatMs (b.attackMs) + "  " + dot + "  Release " + formatMs (b.releaseMs));
-        lines.add ("Now " + formatGain (b.displayGain()) + "  " + dot + "  Level " + juce::String (std::max (-99.0f, liveLevelDb), 1) + " dB");
-    }
-
-    if (b.muted)
-        lines.add ("Muted " + dot + " right-click to unmute");
-
-    const float fontPx = 12.0f * dpr;
-    const auto font = uiFont (fontPx);
-    const float padding = 6.0f * dpr;
-    const float lineHeight = std::round (fontPx * 1.35f); // whole pixels, so the lines space evenly
-
-    float textWidth = 0;
-    for (const auto& line : lines)
-        textWidth = std::max (textWidth, juce::GlyphArrangement::getStringWidth (font, line));
-
-    const float width = textWidth + padding * 2.0f;
-    const float height = lineHeight * (float) lines.size() + padding * 2.0f - (lineHeight - fontPx);
-    float x = s.x + 16.0f * dpr;
-    float y = s.y - height - 10.0f * dpr;
-
-    if (x + width > camera.width - 8.0f * dpr)
-        x = s.x - width - 16.0f * dpr;
-    if (y < 8.0f * dpr)
-        y = s.y + 14.0f * dpr;
-
-    const juce::Rectangle<float> box (x, y, width, height);
-    g.setColour (graphite.withAlpha (0.88f));
-    g.fillRoundedRectangle (box, 6.0f * dpr);
-    g.setColour (warmGrey.withAlpha (0.45f));
-    g.drawRoundedRectangle (box, 6.0f * dpr, 1.0f * dpr);
-
-    g.setFont (font);
-    g.setColour (textColour);
-
-    for (int i = 0; i < lines.size(); ++i)
-        g.drawSingleLineText (lines[i], juce::roundToInt (x + padding), juce::roundToInt (y + padding + (float) i * lineHeight + font.getAscent()));
 }
 
 void SphereView::drawTitle (juce::Graphics& g, const Camera& camera, int soloed)
@@ -580,8 +543,8 @@ void SphereView::drawHelp (juce::Graphics& g, const Camera& camera, bool hovered
         return;
 
     static constexpr std::array<std::pair<const char*, const char*>, 19> rows {{
-        { "Double-click sphere",        "Add band" },
-        { "Double-click band",          "Remove band" },
+        { "Click empty sphere",        "Add band" },
+        { "Panel trash button",         "Remove band" },
         { "Drag band",                  "Move band" },
         { "Alt+hold band",              "Solo while held" },
         { "Drag empty space",           "Rotate" },

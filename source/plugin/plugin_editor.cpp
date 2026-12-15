@@ -13,6 +13,8 @@
   ==============================================================================
 */
 
+#include <algorithm>
+#include <cmath>
 #include "plugin_processor.h"
 #include "plugin_editor.h"
 #include "host_window.h"
@@ -36,6 +38,304 @@ int slopeIndexFromDb (int slope)
     return best;
 }
 }
+
+namespace
+{
+juce::String formatPlaybackTime (double seconds)
+{
+    if (! std::isfinite (seconds) || seconds < 0.0)
+        seconds = 0.0;
+
+    const auto totalSeconds = (juce::int64) std::floor (seconds);
+    const auto hours = totalSeconds / 3600;
+    const auto minutes = (totalSeconds / 60) % 60;
+    const auto remainder = totalSeconds % 60;
+
+    if (hours > 0)
+        return juce::String (hours) + ":" + juce::String (minutes).paddedLeft ('0', 2) + ":" + juce::String (remainder).paddedLeft ('0', 2);
+
+    return juce::String (totalSeconds / 60) + ":" + juce::String (remainder).paddedLeft ('0', 2);
+}
+
+class StandaloneAudioPlayerContent final : public juce::Component,
+                                           private juce::Timer
+{
+public:
+    explicit StandaloneAudioPlayerContent (ThreeDQProcessor& processor)
+        : audioProcessor (processor)
+    {
+        setSize (620, 136);
+        setWantsKeyboardFocus (true);
+
+        const auto styleButton = [] (juce::TextButton& button)
+        {
+            button.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff242320));
+            button.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff454136));
+            button.setColour (juce::TextButton::textColourOffId, textColour);
+            button.setColour (juce::TextButton::textColourOnId, accentColour);
+            button.setWantsKeyboardFocus (true);
+        };
+
+        for (auto* button : { &loadButton, &playButton, &stopButton, &loopButton })
+            styleButton (*button);
+
+        loadButton.setTitle ("Load audio file");
+        loadButton.setDescription ("Choose an audio file to audition through 3DQ.");
+        loadButton.setTooltip ("Load an audio file to audition through 3DQ");
+        playButton.setTitle ("Play test audio");
+        playButton.setDescription ("Play or pause the loaded audio file.");
+        stopButton.setTitle ("Stop test audio");
+        stopButton.setDescription ("Stop playback and return to the start.");
+        loopButton.setTitle ("Loop test audio");
+        loopButton.setDescription ("Repeat the loaded audio file.");
+        loopButton.setClickingTogglesState (true);
+
+        loadButton.onClick = [this] { chooseAudioFile(); };
+        playButton.onClick = [this]
+        {
+            if (! audioProcessor.isTestAudioLoaded())
+                return;
+
+            if (audioProcessor.isTestAudioPlaying())
+                audioProcessor.pauseTestAudio();
+            else
+                audioProcessor.playTestAudio();
+
+            refreshFromProcessor();
+        };
+        stopButton.onClick = [this]
+        {
+            audioProcessor.stopTestAudio();
+            refreshFromProcessor();
+        };
+        loopButton.onClick = [this]
+        {
+            audioProcessor.setTestAudioLooping (loopButton.getToggleState());
+        };
+
+        fileNameLabel.setFont (uiFont (14.0f, true));
+        fileNameLabel.setColour (juce::Label::textColourId, textColour);
+        fileNameLabel.setJustificationType (juce::Justification::centredLeft);
+        fileNameLabel.setTitle ("Loaded audio file");
+        fileNameLabel.setDescription ("The file currently being played through the effect.");
+        fileNameLabel.setText ("No audio loaded", juce::dontSendNotification);
+
+        timeLabel.setFont (uiFont (11.0f));
+        timeLabel.setColour (juce::Label::textColourId, warmGrey.brighter (0.3f));
+        timeLabel.setJustificationType (juce::Justification::centredRight);
+        timeLabel.setTitle ("Playback time");
+        timeLabel.setDescription ("Current position and total duration.");
+        timeLabel.setText ("0:00 / 0:00", juce::dontSendNotification);
+
+        seekSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        seekSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        seekSlider.setColour (juce::Slider::trackColourId, warmGrey.withAlpha (0.82f));
+        seekSlider.setColour (juce::Slider::thumbColourId, accentColour);
+        seekSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff292824));
+        seekSlider.setTitle ("Seek through audio");
+        seekSlider.setDescription ("Move the playhead to another position in the loaded audio.");
+        seekSlider.setTooltip ("Playback position");
+        seekSlider.setRange (0.0, 1.0, 0.01);
+        seekSlider.setEnabled (false);
+        seekSlider.setWantsKeyboardFocus (true);
+        seekSlider.onValueChange = [this]
+        {
+            if (! updatingFromProcessor && audioProcessor.isTestAudioLoaded())
+                audioProcessor.seekTestAudio (seekSlider.getValue());
+        };
+
+        playerVolumeLabel.setFont (uiFont (11.0f, true));
+        playerVolumeLabel.setColour (juce::Label::textColourId, warmGrey.brighter (0.3f));
+        playerVolumeLabel.setJustificationType (juce::Justification::centredLeft);
+        playerVolumeLabel.setTitle ("Player volume");
+        playerVolumeLabel.setDescription ("Adjust the preview player's listening level. Zero is silent; this does not change the EQ output trim.");
+        playerVolumeLabel.setText ("Player volume", juce::dontSendNotification);
+
+        playerVolumeSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+        playerVolumeSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        playerVolumeSlider.setColour (juce::Slider::trackColourId, warmGrey.withAlpha (0.82f));
+        playerVolumeSlider.setColour (juce::Slider::thumbColourId, accentColour);
+        playerVolumeSlider.setColour (juce::Slider::backgroundColourId, juce::Colour (0xff292824));
+        playerVolumeSlider.setRange (0.0, 1.0, 0.01);
+        playerVolumeSlider.setValue (1.0, juce::dontSendNotification);
+        playerVolumeSlider.setTitle ("Player volume");
+        playerVolumeSlider.setDescription ("Set the preview output level from zero, silent, to one, full level. This is independent of the EQ output trim.");
+        playerVolumeSlider.setTooltip ("Player volume: 0% is silent; 100% is full level");
+        playerVolumeSlider.setWantsKeyboardFocus (true);
+        playerVolumeSlider.onValueChange = [this]
+        {
+            const auto gain = (float) playerVolumeSlider.getValue();
+            audioProcessor.setTestAudioOutputGain (gain);
+            playerVolumeValueLabel.setText (juce::String (juce::roundToInt (gain * 100.0f)) + "%", juce::dontSendNotification);
+        };
+
+        playerVolumeValueLabel.setFont (uiFont (11.0f));
+        playerVolumeValueLabel.setColour (juce::Label::textColourId, textColour);
+        playerVolumeValueLabel.setJustificationType (juce::Justification::centredRight);
+        playerVolumeValueLabel.setTitle ("Player volume percentage");
+        playerVolumeValueLabel.setText ("100%", juce::dontSendNotification);
+        audioProcessor.setTestAudioOutputGain (1.0f);
+
+        addAndMakeVisible (fileNameLabel);
+        addAndMakeVisible (loadButton);
+        addAndMakeVisible (playButton);
+        addAndMakeVisible (stopButton);
+        addAndMakeVisible (loopButton);
+        addAndMakeVisible (seekSlider);
+        addAndMakeVisible (timeLabel);
+        addAndMakeVisible (playerVolumeLabel);
+        addAndMakeVisible (playerVolumeSlider);
+        addAndMakeVisible (playerVolumeValueLabel);
+
+        refreshFromProcessor();
+        startTimerHz (30);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setGradientFill (juce::ColourGradient::vertical (juce::Colour (0xff20201e), 0.0f,
+                                                           juce::Colour (0xff151514), (float) getHeight()));
+        g.fillAll();
+        g.setColour (warmGrey.withAlpha (0.28f));
+        g.fillRect (0, 0, getWidth(), 1);
+        g.setColour (accentColour.withAlpha (0.68f));
+        g.fillRoundedRectangle (12.0f, 17.0f, 2.0f, 15.0f, 1.0f);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (16, 10);
+        fileNameLabel.setBounds (area.removeFromTop (26).withTrimmedLeft (5));
+        area.removeFromTop (16);
+
+        auto row = area.removeFromTop (38);
+        loadButton.setBounds (row.removeFromLeft (76));
+        row.removeFromLeft (8);
+        playButton.setBounds (row.removeFromLeft (64));
+        row.removeFromLeft (8);
+        stopButton.setBounds (row.removeFromLeft (56));
+        row.removeFromLeft (8);
+        loopButton.setBounds (row.removeFromLeft (64));
+        row.removeFromLeft (10);
+        timeLabel.setBounds (row.removeFromRight (86));
+        row.removeFromRight (8);
+        seekSlider.setBounds (row);
+
+        area.removeFromTop (9);
+        auto volumeRow = area.withHeight (24);
+        playerVolumeLabel.setBounds (volumeRow.removeFromLeft (112));
+        volumeRow.removeFromLeft (8);
+        playerVolumeValueLabel.setBounds (volumeRow.removeFromRight (48));
+        volumeRow.removeFromRight (10);
+        playerVolumeSlider.setBounds (volumeRow);
+    }
+
+private:
+    void chooseAudioFile()
+    {
+        audioFileChooser = std::make_unique<juce::FileChooser> ("Load audio to audition through 3DQ", juce::File(), "*");
+        audioFileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                       [safeThis = juce::Component::SafePointer<StandaloneAudioPlayerContent> (this)] (const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            const auto file = chooser.getResult();
+            if (! file.existsAsFile())
+                return;
+
+            const auto result = safeThis->audioProcessor.loadTestAudioFile (file);
+            if (! result.wasOk())
+            {
+                const auto currentFile = safeThis->audioProcessor.getTestAudioName();
+                if (currentFile.isNotEmpty())
+                    safeThis->fileNameLabel.setText (currentFile, juce::dontSendNotification);
+                else
+                    safeThis->fileNameLabel.setText ("Could not load audio", juce::dontSendNotification);
+                safeThis->fileNameLabel.setTooltip (result.getErrorMessage());
+                return;
+            }
+
+            safeThis->refreshFromProcessor();
+        });
+    }
+
+    void refreshFromProcessor()
+    {
+        const bool loaded = audioProcessor.isTestAudioLoaded();
+        const auto name = loaded ? audioProcessor.getTestAudioName() : juce::String();
+        const auto duration = loaded ? std::max (0.0, audioProcessor.getTestAudioDurationSeconds()) : 0.0;
+        const auto position = loaded ? std::clamp (audioProcessor.getTestAudioPositionSeconds(), 0.0, duration) : 0.0;
+
+        if (name != lastDisplayedName || (! loaded && lastDisplayedName.isNotEmpty()))
+        {
+            lastDisplayedName = name;
+            fileNameLabel.setText (loaded ? name : "No audio loaded", juce::dontSendNotification);
+            fileNameLabel.setTooltip (loaded ? name : "Load an audio file to audition through 3DQ");
+        }
+
+        const bool playing = audioProcessor.isTestAudioPlaying();
+        playButton.setButtonText (playing ? "Pause" : "Play");
+        playButton.setTitle (playing ? "Pause test audio" : "Play test audio");
+        playButton.setEnabled (loaded);
+        stopButton.setEnabled (loaded);
+        loopButton.setEnabled (loaded);
+        seekSlider.setEnabled (loaded && duration > 0.0);
+
+        updatingFromProcessor = true;
+        if (std::abs (duration - displayedDuration) > 0.001)
+        {
+            displayedDuration = duration;
+            seekSlider.setRange (0.0, std::max (duration, 0.01), 0.01);
+        }
+        if (! seekSlider.isMouseButtonDown())
+            seekSlider.setValue (position, juce::dontSendNotification);
+        updatingFromProcessor = false;
+
+        timeLabel.setText (formatPlaybackTime (position) + " / " + formatPlaybackTime (duration), juce::dontSendNotification);
+    }
+
+    void timerCallback() override
+    {
+        refreshFromProcessor();
+    }
+
+    ThreeDQProcessor& audioProcessor;
+    juce::TextButton loadButton { "Load" }, playButton { "Play" }, stopButton { "Stop" }, loopButton { "Loop" };
+    juce::Label fileNameLabel, timeLabel, playerVolumeLabel, playerVolumeValueLabel;
+    juce::Slider seekSlider, playerVolumeSlider;
+    std::unique_ptr<juce::FileChooser> audioFileChooser;
+    juce::String lastDisplayedName;
+    double displayedDuration = -1.0;
+    bool updatingFromProcessor = false;
+};
+}
+
+class StandaloneAudioPlayerWindow final : public juce::DocumentWindow
+{
+public:
+    StandaloneAudioPlayerWindow (ThreeDQEditor& owner, ThreeDQProcessor& processor)
+        : juce::DocumentWindow ("3DQ Audio Player", graphite, juce::DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (new StandaloneAudioPlayerContent (processor), true);
+        setResizable (false, false);
+        centreAroundComponent (&owner, 620, 136);
+        setVisible (true);
+        toFront (true);
+    }
+
+    void showAndActivate()
+    {
+        setVisible (true);
+        toFront (true);
+    }
+
+    void closeButtonPressed() override
+    {
+        setVisible (false);
+    }
+};
 
 //==============================================================================
 ThreeDQEditor::ThreeDQEditor (ThreeDQProcessor& p)
@@ -75,10 +375,22 @@ ThreeDQEditor::ThreeDQEditor (ThreeDQProcessor& p)
     setResizable (true, true);
     setResizeLimits (minimumWidth, minimumHeight, 8192, 8192); // the band panel needs this much room
     setSize (520, 520);
+
+    if (audioProcessor.wrapperType == juce::AudioProcessor::wrapperType_Standalone)
+    {
+        const juce::Component::SafePointer<ThreeDQEditor> safeThis (this);
+        juce::MessageManager::callAsync ([safeThis]
+        {
+            if (safeThis != nullptr && safeThis->audioPlayerWindow == nullptr)
+                safeThis->audioPlayerWindow = std::make_unique<StandaloneAudioPlayerWindow> (*safeThis, safeThis->audioProcessor);
+        });
+    }
 }
 
 ThreeDQEditor::~ThreeDQEditor()
 {
+    audioPlayerWindow.reset();
+
     // Solo is only for while you're looking at it: the track must not stay filtered.
     audioProcessor.setSoloBand (-1);
 

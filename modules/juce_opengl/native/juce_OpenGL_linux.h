@@ -35,56 +35,15 @@
 namespace juce
 {
 
-struct XFreeDeleter
-{
-    void operator() (void* ptr) const
-    {
-        if (ptr != nullptr)
-            X11Symbols::getInstance()->xFree (ptr);
-    }
-};
-
-template <typename Data>
-std::unique_ptr<Data, XFreeDeleter> makeXFreePtr (Data* raw) { return std::unique_ptr<Data, XFreeDeleter> (raw); }
-
 //==============================================================================
 // Defined in juce_Windowing_linux.cpp
-void juce_LinuxAddRepaintListener (ComponentPeer*, Component* dummy);
-void juce_LinuxRemoveRepaintListener (ComponentPeer*, Component* dummy);
+void juce_LinuxAddRepaintListener (ComponentPeer*, Component* substitute);
+void juce_LinuxRemoveRepaintListener (ComponentPeer*, Component* substitute);
 
 bool OpenGLHelpers::isOpenGLES()
 {
     return eglQueryAPI() == EGL_OPENGL_ES_API;
 }
-
-class PeerListener : private ComponentMovementWatcher
-{
-public:
-    PeerListener (Component& comp, Window embeddedWindow)
-        : ComponentMovementWatcher (&comp),
-          window (embeddedWindow),
-          association (comp.getPeer(), window) {}
-
-private:
-    using ComponentMovementWatcher::componentMovedOrResized,
-          ComponentMovementWatcher::componentVisibilityChanged;
-
-    void componentMovedOrResized (bool, bool) override {}
-    void componentVisibilityChanged() override {}
-
-    void componentPeerChanged() override
-    {
-        // This should not be rewritten as a ternary expression or similar.
-        // The old association must be destroyed before the new one is created.
-        association = {};
-
-        if (auto* comp = getComponent())
-            association = ScopedWindowAssociation (comp->getPeer(), window);
-    }
-
-    Window window{};
-    ScopedWindowAssociation association;
-};
 
 JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wzero-as-null-pointer-constant")
 static constexpr EGLContext nullContext = EGL_NO_CONTEXT;
@@ -93,12 +52,56 @@ static constexpr EGLSurface nullSurface = EGL_NO_SURFACE;
 JUCE_END_IGNORE_WARNINGS_GCC_LIKE
 
 //==============================================================================
+/*  Initialises the EGLDisplay that belongs to each native display, and terminates them all when
+    destroyed.
+
+    Calls to eglInitialize and eglTerminate are not counted, and all NativeContexts that use the
+    same native display share its EGLDisplay, so this should be held by a SharedResourcePointer.
+*/
+class InitialisedEGLDisplays final
+{
+public:
+    InitialisedEGLDisplays() = default;
+
+    ~InitialisedEGLDisplays()
+    {
+        for (const auto& item : displays)
+            eglTerminate (item.second);
+    }
+
+    /*  Returns nullDisplay if the display couldn't be initialised. */
+    EGLDisplay get (EGLenum platform, void* nativeDisplay)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+
+        if (const auto iter = displays.find (nativeDisplay); iter != displays.end())
+            return iter->second;
+
+        const auto result = eglGetPlatformDisplay (platform, nativeDisplay, nullptr);
+
+        if (result == nullDisplay)
+            return nullDisplay;
+
+        if (! eglInitialize (result, nullptr, nullptr))
+            return nullDisplay;
+
+        displays.emplace (nativeDisplay, result);
+        return result;
+    }
+
+private:
+    std::map<void*, EGLDisplay> displays;
+
+    JUCE_DECLARE_NON_COPYABLE (InitialisedEGLDisplays)
+};
+
+//==============================================================================
 class OpenGLContext::NativeContext
 {
 private:
-    struct DummyComponent  : public Component
+    struct SubstituteComponent  : public Component
     {
-        explicit DummyComponent (NativeContext& nativeParentContext)
+        explicit SubstituteComponent (NativeContext& nativeParentContext)
             : native (nativeParentContext)
         {
         }
@@ -125,23 +128,44 @@ public:
                    Profile profileIn)
         : component (comp),
           contextToShareWith (shareContext),
-          dummy (*this),
+          substitute (*this),
           api (apiIn),
           version (versionIn),
           profile (profileIn)
     {
+        auto* peer = component.getPeer();
+
+        if (peer == nullptr)
+        {
+            // Attach an OpenGL context only after the component has a native peer.
+            jassertfalse;
+            return;
+        }
+
+        const auto usesWayland = isWaylandComponentPeer (peer);
         const auto* ext = eglQueryString (nullDisplay, EGL_EXTENSIONS);
 
         if (ext == nullptr)
         {
-            // JUCE needs the EGL implementation to support at least the X11
-            // platform extension.
+            // The EGL implementation must report its client extensions before JUCE can
+            // select a native display type.
             jassertfalse;
             return;
         }
 
         const auto platformDisplayToken = std::invoke ([&]() -> std::optional<EGLenum>
         {
+            if (usesWayland)
+            {
+                if (strstr (ext, "EGL_KHR_platform_wayland") != nullptr)
+                    return EGL_PLATFORM_WAYLAND_KHR;
+
+                if (strstr (ext, "EGL_EXT_platform_wayland") != nullptr)
+                    return EGL_PLATFORM_WAYLAND_EXT;
+
+                return {};
+            }
+
             if (strstr (ext, "EGL_KHR_platform_x11") != nullptr)
                 return EGL_PLATFORM_X11_KHR;
 
@@ -153,39 +177,46 @@ public:
 
         if (! platformDisplayToken.has_value())
         {
-            // At the moment JUCE can only create a GL context under X11.
-            // If this EGL implementation doesn't support X11, things would break
-            // when we tried to pass an X11 display/window/etc. into EGL functions.
+            // The EGL implementation must support the platform used by the component peer.
             jassertfalse;
             return;
         }
 
-        display = XWindowSystem::getInstance()->getDisplay();
+        std::unique_ptr<WaylandOpenGLSurface> waylandSurface;
+        void* nativeDisplay = nullptr;
+        ::Display* xDisplay = nullptr;
 
+        if (usesWayland)
         {
-            XWindowSystemUtilities::ScopedXLock xLock;
-            X11Symbols::getInstance()->xSync (display, False);
+            waylandSurface = createWaylandOpenGLSurface (component);
+
+            if (waylandSurface == nullptr)
+                return;
+
+            nativeDisplay = waylandSurface->getDisplay();
+        }
+        else
+        {
+            xDisplay = XWindowSystem::getInstance()->getDisplay();
+
+            if (xDisplay == nullptr)
+                return;
+
+            {
+                // The xLock should be scoped tightly to where it's needed, and not be held when
+                // calling EGL functions. The EGL functions can potentially deadlock if the xLock
+                // is held, when using the Nvidia driver.
+                XWindowSystemUtilities::ScopedXLock xLock;
+                X11Symbols::getInstance()->xSync (xDisplay, False);
+            }
+
+            nativeDisplay = xDisplay;
         }
 
-        // These EGL calls must not run under the X lock. The shared render thread
-        // may be inside eglSwapBuffers for another context, holding the driver's
-        // display lock while it waits for the X lock.
-        eglDisplay = eglGetPlatformDisplay (*platformDisplayToken, display, nullptr);
+        eglDisplay = sharedEGLDisplays->get (*platformDisplayToken, nativeDisplay);
 
         if (eglDisplay == nullDisplay)
             return;
-
-        {
-            EGLint major = 0, minor = 0;
-
-            if (! eglInitialize (eglDisplay, &major, &minor))
-                return;
-        }
-
-        // Every context in this module shares one EGLDisplay, so only the last
-        // one to go away may terminate it.
-        holdsDisplayReference = true;
-        ++numDisplayReferences;
 
         const EGLint optionalAttribs[]
         {
@@ -196,86 +227,23 @@ public:
         if (! tryChooseConfig (cPixelFormat, optionalAttribs) && ! tryChooseConfig (cPixelFormat, {}))
             return;
 
-        EGLint nativeVisualId = 0;
-        eglGetConfigAttrib (eglDisplay, eglConfig, EGL_NATIVE_VISUAL_ID, &nativeVisualId);
-
-        XWindowSystemUtilities::ScopedXLock xLock;
-
-        auto* peer = component.getPeer();
-        jassert (peer != nullptr);
-
-        auto windowH = (Window) peer->getNativeHandle();
-
-        auto [visual, depth] = std::invoke ([this, nativeVisualId]() -> std::tuple<Visual*, int>
+        if (usesWayland)
         {
-            XVisualInfo visualInfo{};
-            visualInfo.visualid = (VisualID) nativeVisualId;
-            int numVisuals = 0;
-            auto xVisualInfo = makeXFreePtr (X11Symbols::getInstance()->xGetVisualInfo (display,
-                                                                                        VisualIDMask,
-                                                                                        &visualInfo,
-                                                                                        &numVisuals));
+            auto& window = nativeWindow.emplace<WaylandOpenGLWindow> (std::move (waylandSurface));
 
-            if (xVisualInfo != nullptr && numVisuals > 0)
-                return { xVisualInfo->visual,
-                         xVisualInfo->depth };
-
-            return { DefaultVisual (display, DefaultScreen (display)),
-                     DefaultDepth  (display, DefaultScreen (display)) };
-        });
-
-        auto colourMap = X11Symbols::getInstance()->xCreateColormap (display, windowH, visual, AllocNone);
-
-        XSetWindowAttributes swa;
-        swa.colormap = colourMap;
-        swa.border_pixel = 0;
-        swa.event_mask = embeddedWindowEventMask;
-
-        // When the window grows, the area it grows into shows its background until
-        // the next frame is drawn at the new size. With none set that is black, or
-        // whatever was there before: fill it with the editors' dark grey instead,
-        // and keep the last frame where it is rather than clearing it all.
-        swa.background_pixel = std::invoke ([v = visual, d = depth]
+            if (! window.isValid())
+                return;
+        }
+        else
         {
-            const auto channel = [] (unsigned long mask, unsigned long value)
-            {
-                if (mask == 0)
-                    return 0ul;
-                int shift = 0;
-                while (((mask >> shift) & 1) == 0)
-                    ++shift;
-                return ((value * (mask >> shift)) / 255) << shift;
-            };
-            const auto rgb = v->red_mask | v->green_mask | v->blue_mask;
-            const auto all = d >= 32 ? 0xfffffffful : ((1ul << d) - 1);
-            return (all & ~rgb) // any alpha bits: opaque
-                 | channel (v->red_mask, 17) | channel (v->green_mask, 17) | channel (v->blue_mask, 16);
-        });
-        swa.bit_gravity = NorthWestGravity;
+            auto& window = nativeWindow.emplace<X11OpenGLWindow> (component, *peer, xDisplay,
+                                                                  eglDisplay, eglConfig);
 
-        const auto physicalBounds = getPhysicalBounds();
+            if (! window.isValid())
+                return;
+        }
 
-        embeddedWindow = X11Symbols::getInstance()->xCreateWindow (display,
-                                                                   windowH,
-                                                                   physicalBounds.getX(),
-                                                                   physicalBounds.getY(),
-                                                                   (unsigned int) jmax (1, physicalBounds.getWidth()),
-                                                                   (unsigned int) jmax (1, physicalBounds.getHeight()),
-                                                                   0,
-                                                                   depth,
-                                                                   InputOutput,
-                                                                   visual,
-                                                                   CWBorderPixel | CWColormap | CWEventMask | CWBackPixel | CWBitGravity,
-                                                                   &swa);
-
-        peerListener.emplace (component, embeddedWindow);
-
-        X11Symbols::getInstance()->xMapWindow (display, embeddedWindow);
-        X11Symbols::getInstance()->xFreeColormap (display, colourMap);
-
-        X11Symbols::getInstance()->xSync (display, False);
-
-        juce_LinuxAddRepaintListener (peer, &dummy);
+        juce_LinuxAddRepaintListener (peer, &substitute);
 
         constructorDidComplete = true;
     }
@@ -285,30 +253,8 @@ public:
         eglSurface.reset();
         renderContext.reset();
 
-        if (holdsDisplayReference && --numDisplayReferences == 0)
-            eglTerminate (eglDisplay);
-
         if (auto* peer = component.getPeer())
-        {
-            juce_LinuxRemoveRepaintListener (peer, &dummy);
-
-            if (embeddedWindow != 0)
-            {
-                XWindowSystemUtilities::ScopedXLock xLock;
-
-                X11Symbols::getInstance()->xUnmapWindow (display, embeddedWindow);
-                X11Symbols::getInstance()->xDestroyWindow (display, embeddedWindow);
-                X11Symbols::getInstance()->xSync (display, False);
-
-                XEvent event;
-                while (X11Symbols::getInstance()->xCheckWindowEvent (display,
-                                                                     embeddedWindow,
-                                                                     embeddedWindowEventMask,
-                                                                     &event) == True)
-                {
-                }
-            }
-        }
+            juce_LinuxRemoveRepaintListener (peer, &substitute);
     }
 
     InitResult initialiseOnRenderThread (OpenGLContext& c)
@@ -320,7 +266,7 @@ public:
 
         eglSurface = PtrEGLSurface { eglCreatePlatformWindowSurface (eglDisplay,
                                                                      eglConfig,
-                                                                     &embeddedWindow,
+                                                                     getNativeWindow(),
                                                                      nullptr),
                                      eglDisplay };
 
@@ -362,32 +308,43 @@ public:
 
     void swapBuffers()
     {
-        eglSwapBuffers (eglDisplay, eglSurface.get());
-    }
+        auto* wayland = std::get_if<WaylandOpenGLWindow> (&nativeWindow);
 
-    Rectangle<int> getPhysicalBounds() const
-    {
-        if (auto* peer = component.getPeer())
+        if (wayland == nullptr)
         {
-            const auto peerBounds = peer->getAreaCoveredBy (component);
-            const auto physicalBounds = peerBounds.toDouble() * peer->getPlatformScaleFactor();
-            return physicalBounds.toNearestInt();
+            eglSwapBuffers (eglDisplay, eglSurface.get());
+            return;
         }
 
-        return component.getBounds();
+        const std::scoped_lock lock { waylandWindowMutex };
+
+        if (! wayland->prepareForSwap (swapFrames > 0))
+            return;
+
+        eglSwapBuffers (eglDisplay, eglSurface.get());
+
+        // Request a frame for the new size on the message thread.
+        if (wayland->finishSwap())
+            substitute.postCommandMessage (0);
     }
 
     void updateWindowPosition()
     {
-        const auto physicalBounds = getPhysicalBounds();
+        if (auto* x11 = std::get_if<X11OpenGLWindow> (&nativeWindow))
+        {
+            x11->updateBounds();
+        }
+        else if (auto* wayland = std::get_if<WaylandOpenGLWindow> (&nativeWindow))
+        {
+            const auto becameVisible = std::invoke ([&]
+            {
+                const std::scoped_lock lock { waylandWindowMutex };
+                return wayland->updateBounds();
+            });
 
-        XWindowSystemUtilities::ScopedXLock xLock;
-        X11Symbols::getInstance()->xMoveResizeWindow (display,
-                                                      embeddedWindow,
-                                                      physicalBounds.getX(),
-                                                      physicalBounds.getY(),
-                                                      (unsigned int) jmax (1, physicalBounds.getWidth()),
-                                                      (unsigned int) jmax (1, physicalBounds.getHeight()));
+            if (becameVisible)
+                triggerRepaint();
+        }
     }
 
     bool setSwapInterval (int numFramesPerSwap)
@@ -395,9 +352,40 @@ public:
         if (numFramesPerSwap == swapFrames)
             return true;
 
+        if (std::holds_alternative<WaylandOpenGLWindow> (nativeWindow) && numFramesPerSwap > 1)
+            return false;
+
         swapFrames = numFramesPerSwap;
-        eglSwapInterval (eglDisplay, numFramesPerSwap);
+
+        if (std::holds_alternative<WaylandOpenGLWindow> (nativeWindow))
+        {
+            // JUCE throttles Wayland rendering with wl_surface.frame callbacks, so disable
+            // EGL throttling to prevent hidden surfaces from blocking the render thread.
+            eglSwapInterval (eglDisplay, 0);
+        }
+        else
+        {
+            eglSwapInterval (eglDisplay, numFramesPerSwap);
+        }
+
         return true;
+    }
+
+    bool isReadyForRender()
+    {
+        if (auto* wayland = std::get_if<WaylandOpenGLWindow> (&nativeWindow))
+        {
+            const std::scoped_lock lock { waylandWindowMutex };
+            return wayland->isReadyForRender (swapFrames > 0);
+        }
+
+        return true;
+    }
+
+    void setFrameReadyCallback (std::function<void()> callback)
+    {
+        if (auto* wayland = std::get_if<WaylandOpenGLWindow> (&nativeWindow))
+            wayland->setFrameReadyCallback (std::move (callback));
     }
 
     int getSwapInterval() const                 { return swapFrames; }
@@ -418,6 +406,17 @@ public:
     };
 
 private:
+    void* getNativeWindow()
+    {
+        if (auto* x11 = std::get_if<X11OpenGLWindow> (&nativeWindow))
+            return x11->getNativeWindow();
+
+        if (auto* wayland = std::get_if<WaylandOpenGLWindow> (&nativeWindow))
+            return wayland->getNativeWindow();
+
+        return nullptr;
+    }
+
     bool tryChooseConfig (const OpenGLPixelFormat& format, Span<const EGLint> optionalAttribs)
     {
         std::vector<EGLint> allAttribs
@@ -440,29 +439,23 @@ private:
         return eglChooseConfig (eglDisplay, allAttribs.data(), &eglConfig, 1, &numConfigs) && numConfigs > 0;
     }
 
-    static constexpr int embeddedWindowEventMask = ExposureMask | StructureNotifyMask;
-
     CriticalSection mutex;
+    std::mutex waylandWindowMutex;
     Component& component;
 
+    SharedResourcePointer<InitialisedEGLDisplays> sharedEGLDisplays;
     EGLDisplay eglDisplay = nullDisplay;
-    bool holdsDisplayReference = false;
-    static inline std::atomic<int> numDisplayReferences { 0 };
     PtrEGLContext renderContext;
     PtrEGLSurface eglSurface;
 
-    Window embeddedWindow = {};
-
-    std::optional<PeerListener> peerListener;
+    std::variant<std::monostate, X11OpenGLWindow, WaylandOpenGLWindow> nativeWindow;
 
     int swapFrames = 0;
     EGLConfig eglConfig = nullptr;
     void* contextToShareWith;
 
     OpenGLContext* context = nullptr;
-    DummyComponent dummy;
-
-    ::Display* display = nullptr;
+    SubstituteComponent substitute;
 
     API api{};
     Version version{};

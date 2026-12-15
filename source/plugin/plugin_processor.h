@@ -31,6 +31,21 @@ public:
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
 
+    // A small in-memory player used by the standalone build for auditioning
+    // audio through the same EQ and analyser path as a DAW input.
+    juce::Result loadTestAudioFile (const juce::File& file);
+    void playTestAudio();
+    void pauseTestAudio();
+    void stopTestAudio();
+    void setTestAudioLooping (bool shouldLoop);
+    void seekTestAudio (double seconds);
+    void setTestAudioOutputGain (float linearGain);
+    bool isTestAudioLoaded() const                  { return testAudioLoaded.load (std::memory_order_relaxed); }
+    bool isTestAudioPlaying() const                 { return testAudioPlaying.load (std::memory_order_relaxed); }
+    double getTestAudioDurationSeconds() const     { return testAudioDuration.load (std::memory_order_relaxed); }
+    double getTestAudioPositionSeconds() const      { return testAudioPosition.load (std::memory_order_relaxed); }
+    juce::String getTestAudioName() const;
+
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
 
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
@@ -140,6 +155,31 @@ public:
 private:
     TrackProperties trackProperties;
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+
+    struct TestAudioPlayback
+    {
+        // Declaration order ensures the resampler and source are destroyed
+        // before the buffer they reference.
+        std::unique_ptr<juce::AudioBuffer<float>> samples;
+        std::unique_ptr<juce::MemoryAudioSource> memorySource;
+        std::unique_ptr<juce::ResamplingAudioSource> resampler;
+        double sourceSampleRate = 0.0;
+        double durationSeconds = 0.0;
+        juce::String name;
+    };
+
+    void resetTestAudioSourcePositionLocked();
+
+    juce::AudioFormatManager testAudioFormats;
+    mutable juce::CriticalSection testAudioLock;
+    std::unique_ptr<TestAudioPlayback> testAudio;
+    std::atomic<bool> testAudioLoaded { false }, testAudioPlaying { false }, testAudioLooping { false };
+    std::atomic<double> testAudioDuration { 0.0 }, testAudioPosition { 0.0 };
+    std::atomic<float> testAudioOutputGainValue { 1.0f };
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> testAudioOutputLevel { 1.0f };
+    bool testAudioPrepared = false; // accessed only while holding testAudioLock
+    double testAudioDeviceSampleRate = 0.0; // accessed only while holding testAudioLock
+    int testAudioBlockSize = 0; // accessed only while holding testAudioLock
 
     struct BandParamPointers
     {

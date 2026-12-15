@@ -7,6 +7,8 @@
 */
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include "plugin_processor.h"
 #include "plugin_editor.h"
 
@@ -20,6 +22,8 @@ ThreeDQProcessor::ThreeDQProcessor()
                         .withInput  ("Sidechain", juce::AudioChannelSet::stereo(), false)),
       state (*this, nullptr, "ThreeDQ", createParameterLayout()) // XML tag names can't start with a digit
 {
+    testAudioFormats.registerBasicFormats();
+
     inputGain = state.getRawParameterValue (inputGainID);
     outputGain = state.getRawParameterValue (outputGainID);
     bypass = state.getRawParameterValue (bypassID);
@@ -149,10 +153,167 @@ void ThreeDQProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         level->setCurrentAndTargetValue (juce::Decibels::decibelsToGain (db->load()));
     }
     analysisSampleRate = sampleRate;
+    testAudioOutputLevel.reset (sampleRate, 0.03);
+    const auto previewGain = testAudioOutputGainValue.load (std::memory_order_relaxed);
+    testAudioOutputLevel.setCurrentAndTargetValue (previewGain);
+
+    {
+        const juce::ScopedLock lock (testAudioLock);
+        testAudioDeviceSampleRate = sampleRate;
+        testAudioBlockSize = std::max (samplesPerBlock, 1);
+        testAudioPrepared = std::isfinite (sampleRate) && sampleRate > 0.0;
+
+        if (testAudio != nullptr && testAudioPrepared)
+        {
+            testAudio->resampler->setResamplingRatio (testAudio->sourceSampleRate / sampleRate);
+            testAudio->resampler->prepareToPlay (testAudioBlockSize, sampleRate);
+            resetTestAudioSourcePositionLocked();
+        }
+    }
 }
 
 void ThreeDQProcessor::releaseResources()
 {
+    const juce::ScopedLock lock (testAudioLock);
+    if (testAudio != nullptr && testAudioPrepared)
+        testAudio->resampler->releaseResources();
+    testAudioPrepared = false;
+}
+
+juce::Result ThreeDQProcessor::loadTestAudioFile (const juce::File& file)
+{
+    if (! file.existsAsFile())
+        return juce::Result::fail ("The selected audio file could not be found.");
+
+    std::unique_ptr<juce::AudioFormatReader> reader (testAudioFormats.createReaderFor (file));
+    if (reader == nullptr)
+        return juce::Result::fail ("This audio file format could not be opened.");
+
+    if (! std::isfinite (reader->sampleRate) || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+        return juce::Result::fail ("The audio file has no readable audio.");
+
+    // Keep the in-memory player bounded while still supporting ordinary songs.
+    // At 48 kHz this allows almost twelve minutes of stereo float audio.
+    constexpr juce::int64 maxFrames = (juce::int64) (256 * 1024 * 1024) / (2 * (juce::int64) sizeof (float));
+    if (reader->lengthInSamples > maxFrames || reader->lengthInSamples > std::numeric_limits<int>::max())
+        return juce::Result::fail ("This audio file is too large to load into the preview player.");
+
+    auto next = std::make_unique<TestAudioPlayback>();
+    next->samples = std::make_unique<juce::AudioBuffer<float>> (2, (int) reader->lengthInSamples);
+    next->samples->clear();
+    if (! reader->read (next->samples.get(), 0, (int) reader->lengthInSamples, 0, true, true))
+        return juce::Result::fail ("There was an error reading the audio file.");
+
+    next->sourceSampleRate = reader->sampleRate;
+    next->durationSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+    next->name = file.getFileName();
+    next->memorySource = std::make_unique<juce::MemoryAudioSource> (*next->samples, false,
+                                                                    testAudioLooping.load (std::memory_order_relaxed));
+    next->resampler = std::make_unique<juce::ResamplingAudioSource> (next->memorySource.get(), false, 2);
+
+    {
+        const juce::ScopedLock lock (testAudioLock);
+        if (testAudioPrepared && testAudioDeviceSampleRate > 0.0)
+        {
+            next->resampler->setResamplingRatio (next->sourceSampleRate / testAudioDeviceSampleRate);
+            next->resampler->prepareToPlay (testAudioBlockSize, testAudioDeviceSampleRate);
+        }
+
+        testAudioPlaying.store (false, std::memory_order_relaxed);
+        testAudioPosition.store (0.0, std::memory_order_relaxed);
+        testAudioDuration.store (next->durationSeconds, std::memory_order_relaxed);
+        testAudio = std::move (next);
+        testAudioLoaded.store (true, std::memory_order_release);
+    }
+
+    return juce::Result::ok();
+}
+
+void ThreeDQProcessor::playTestAudio()
+{
+    if (! testAudioLoaded.load (std::memory_order_acquire))
+        return;
+
+    const juce::ScopedLock lock (testAudioLock);
+    if (testAudio == nullptr)
+        return;
+
+    auto position = testAudioPosition.load (std::memory_order_relaxed);
+    if (position >= testAudio->durationSeconds && ! testAudioLooping.load (std::memory_order_relaxed))
+        position = 0.0;
+
+    testAudioPosition.store (position, std::memory_order_relaxed);
+    resetTestAudioSourcePositionLocked();
+    testAudioPlaying.store (true, std::memory_order_release);
+}
+
+void ThreeDQProcessor::pauseTestAudio()
+{
+    testAudioPlaying.store (false, std::memory_order_release);
+    const juce::ScopedLock lock (testAudioLock);
+    if (testAudio != nullptr)
+        resetTestAudioSourcePositionLocked();
+}
+
+void ThreeDQProcessor::stopTestAudio()
+{
+    testAudioPlaying.store (false, std::memory_order_release);
+    const juce::ScopedLock lock (testAudioLock);
+    if (testAudio != nullptr)
+    {
+        testAudioPosition.store (0.0, std::memory_order_relaxed);
+        resetTestAudioSourcePositionLocked();
+    }
+}
+
+void ThreeDQProcessor::setTestAudioLooping (bool shouldLoop)
+{
+    const juce::ScopedLock lock (testAudioLock);
+    testAudioLooping.store (shouldLoop, std::memory_order_relaxed);
+    if (testAudio != nullptr)
+    {
+        testAudio->memorySource->setLooping (shouldLoop);
+        resetTestAudioSourcePositionLocked();
+    }
+}
+
+void ThreeDQProcessor::seekTestAudio (double seconds)
+{
+    const juce::ScopedLock lock (testAudioLock);
+    if (testAudio == nullptr)
+        return;
+
+    if (! std::isfinite (seconds))
+        seconds = 0.0;
+    const auto clamped = std::clamp (seconds, 0.0, testAudio->durationSeconds);
+    testAudioPosition.store (clamped, std::memory_order_relaxed);
+    if (clamped >= testAudio->durationSeconds)
+        testAudioPlaying.store (false, std::memory_order_release);
+    resetTestAudioSourcePositionLocked();
+}
+
+void ThreeDQProcessor::setTestAudioOutputGain (float linearGain)
+{
+    const auto clamped = std::isfinite (linearGain) ? std::clamp (linearGain, 0.0f, 1.0f) : 0.0f;
+    testAudioOutputGainValue.store (clamped, std::memory_order_relaxed);
+}
+
+juce::String ThreeDQProcessor::getTestAudioName() const
+{
+    const juce::ScopedLock lock (testAudioLock);
+    return testAudio != nullptr ? testAudio->name : juce::String();
+}
+
+void ThreeDQProcessor::resetTestAudioSourcePositionLocked()
+{
+    if (testAudio == nullptr)
+        return;
+
+    const auto sample = (juce::int64) std::llround (testAudioPosition.load (std::memory_order_relaxed)
+                                                     * testAudio->sourceSampleRate);
+    testAudio->memorySource->setNextReadPosition (sample);
+    if (testAudioPrepared)
+        testAudio->resampler->flushBuffers();
 }
 
 bool ThreeDQProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -218,9 +379,70 @@ void ThreeDQProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     if (sidechainLeft != nullptr)
         sidechainRing.push (sidechainLeft, sidechainRight, buffer.getNumSamples());
 
+    // In standalone mode a loaded preview clip replaces the hardware input.
+    // This stays true while paused/stopped so the physical input can never
+    // leak back into the signal path after the preview has been selected.
+    const int numSamples = buffer.getNumSamples();
+    if (wrapperType == wrapperType_Standalone && testAudioLoaded.load (std::memory_order_acquire))
+    {
+        buffer.clear (0, 0, numSamples);
+        buffer.clear (1, 0, numSamples);
+
+        juce::CriticalSection::ScopedTryLockType lock (testAudioLock);
+        if (lock.isLocked() && testAudioPlaying.load (std::memory_order_acquire)
+            && testAudio != nullptr && testAudioPrepared && testAudioDeviceSampleRate > 0.0)
+        {
+            const auto duration = testAudio->durationSeconds;
+            const auto position = testAudioPosition.load (std::memory_order_relaxed);
+            const bool looping = testAudioLooping.load (std::memory_order_relaxed);
+            int samplesToRender = numSamples;
+
+            if (! looping)
+            {
+                const auto remaining = std::max (0.0, duration - position);
+                const auto remainingSamples = (juce::int64) std::ceil (remaining * testAudioDeviceSampleRate);
+                samplesToRender = (int) std::min<juce::int64> (numSamples, std::max<juce::int64> (0, remainingSamples));
+            }
+
+            if (samplesToRender > 0)
+            {
+                int rendered = 0;
+                while (rendered < samplesToRender)
+                {
+                    // A misbehaving host may send a block larger than the one
+                    // used to prepare the resampler. Chunking avoids its
+                    // fallback scratch-buffer allocation on the audio thread.
+                    const auto chunk = std::min (samplesToRender - rendered, testAudioBlockSize);
+                    juce::AudioSourceChannelInfo info (&buffer, rendered, chunk);
+                    testAudio->resampler->getNextAudioBlock (info);
+                    rendered += chunk;
+                }
+
+                const auto nextPosition = position + (double) samplesToRender / testAudioDeviceSampleRate;
+                if (looping)
+                {
+                    testAudioPosition.store (std::fmod (nextPosition, duration), std::memory_order_relaxed);
+                }
+                else if (nextPosition >= duration - 1.0e-9)
+                {
+                    testAudioPosition.store (duration, std::memory_order_relaxed);
+                    testAudioPlaying.store (false, std::memory_order_release);
+                }
+                else
+                {
+                    testAudioPosition.store (nextPosition, std::memory_order_relaxed);
+                }
+            }
+            else
+            {
+                testAudioPosition.store (duration, std::memory_order_relaxed);
+                testAudioPlaying.store (false, std::memory_order_release);
+            }
+        }
+    }
+
     // Bypassed or fading: keep the input as it came, to fade to. The EQ keeps
     // running underneath, so coming back is as smooth as going.
-    const int numSamples = buffer.getNumSamples();
     bypassMix.setTargetValue (bypass->load (std::memory_order_relaxed) >= 0.5f ? 1.0f : 0.0f);
     const bool bypassing = bypassMix.isSmoothing() || bypassMix.getTargetValue() > 0.0f;
 
@@ -265,6 +487,38 @@ void ThreeDQProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     // Feed the GUI's analyser with the processed output.
     outputRing.push (buffer.getReadPointer (0), buffer.getReadPointer (1), buffer.getNumSamples());
+
+    // This is a monitor-level control for the standalone player. Leave the
+    // input, EQ, peaks, and analyser taps untouched so the sphere still shows
+    // the signal when the preview is muted.
+    if (wrapperType == wrapperType_Standalone && testAudioLoaded.load (std::memory_order_acquire))
+    {
+        testAudioOutputLevel.setTargetValue (testAudioOutputGainValue.load (std::memory_order_relaxed));
+
+        auto* left = buffer.getWritePointer (0);
+        auto* right = buffer.getWritePointer (1);
+
+        if (testAudioOutputLevel.isSmoothing())
+        {
+            for (int i = 0; i < numSamples; ++i)
+            {
+                const auto gain = testAudioOutputLevel.getNextValue();
+                left[i] *= gain;
+                right[i] *= gain;
+            }
+        }
+        else
+        {
+            const auto gain = testAudioOutputLevel.getTargetValue();
+            if (gain != 1.0f)
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    left[i] *= gain;
+                    right[i] *= gain;
+                }
+        }
+    }
+
     lastBlockMs.store (juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
     processedAny.store (true, std::memory_order_relaxed);
 }

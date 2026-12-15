@@ -44,7 +44,7 @@
 
   ID:                 juce_opengl
   vendor:             juce
-  version:            9.0.5
+  version:            9.0.8
   name:               JUCE OpenGL classes
   description:        Classes for rendering OpenGL in a JUCE window.
   website:            http://www.juce.com/juce
@@ -62,7 +62,7 @@
 
 
 #pragma once
-#define THREEDQ_PATCHED_JUCE_OPENGL 1 // see patches/ in the 3DQ repository
+#define THREEDQ_PATCHED_JUCE_OPENGL 1 // temp smoke build compatibility marker
 #define JUCE_OPENGL_H_INCLUDED
 
 #include <juce_core/system/juce_TargetPlatform.h>

@@ -1,0 +1,61 @@
+[
+  {
+    "submittedAt": "2026-12-14T22:05:28.606608+00:00",
+    "feedback": [
+      {
+        "id": "standalone-current",
+        "concept": "Current standalone",
+        "vote": null,
+        "reasons": [],
+        "note": ""
+      },
+      {
+        "id": "more-globe-room",
+        "concept": "A little more globe room",
+        "vote": "like"
+      },
+      {
+        "id": "frequency-ticks",
+        "concept": "Quiet frequency landmarks",
+        "vote": "dislike"
+      },
+      {
+        "id": "selected-band-label",
+        "concept": "Name the selected band",
+        "vote": "like"
+      }
+    ]
+  },
+  {
+    "submittedAt": "2026-12-14T22:13:01.817602+00:00",
+    "feedback": [
+      {
+        "id": "standalone-current",
+        "concept": "Current standalone",
+        "vote": null,
+        "reasons": [],
+        "note": ""
+      },
+      {
+        "id": "combined-preferences",
+        "concept": "More globe + selected band label",
+        "vote": ""
+      },
+      {
+        "id": "more-globe-room",
+        "concept": "A little more globe room",
+        "vote": "like"
+      },
+      {
+        "id": "selected-band-label",
+        "concept": "Name the selected band",
+        "vote": "like"
+      },
+      {
+        "id": "frequency-ticks",
+        "concept": "Quiet frequency landmarks",
+        "vote": "dislike"
+      }
+    ]
+  }
+]
